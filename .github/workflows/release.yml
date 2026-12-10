@@ -55,14 +55,18 @@ jobs:
           echo "tag=v${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
           echo "Previous: ${BASE_VER} -> Next: ${NEXT_VERSION}"
 
-      - name: Stamp version and build plugin zip
+      - name: Stamp version and build plugin zips
         env:
           NEXT_VERSION: ${{ steps.version.outputs.next_version }}
         run: |
-          sed -i "s/^\([[:space:]]*\*[[:space:]]*Version:[[:space:]]*\).*/\1${NEXT_VERSION}/" plugin/pulsopay-woocommerce/pulsopay-woocommerce.php
-          sed -i "s/define( 'PULSOPAY_VERSION', '[^']*' );/define( 'PULSOPAY_VERSION', '${NEXT_VERSION}' );/" plugin/pulsopay-woocommerce/pulsopay-woocommerce.php
+          for php_entry in plugin/pulsopay-woocommerce/pulsopay-woocommerce.php plugin/pulsopay-wp/pulsopay-wp.php; do
+            if [ -f "$php_entry" ]; then
+              sed -i "s/^\([[:space:]]*\*[[:space:]]*Version:[[:space:]]*\).*/\1${NEXT_VERSION}/" "$php_entry"
+              sed -i "s/define( '\(PULSOPAY[_A-Z]*_VERSION\)', '[^']*' );/define( '\1', '${NEXT_VERSION}' );/" "$php_entry"
+            fi
+          done
           bash plugin/build-zip.sh
-          ls -lh "pulsopay-${NEXT_VERSION}.zip"
+          ls -lh pulsopay-*-"${NEXT_VERSION}".zip
 
       - name: Create Git tag and GitHub Release
         env:
@@ -70,10 +74,16 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           NEXT_VERSION: ${{ steps.version.outputs.next_version }}
         run: |
+          shopt -s nullglob
+          ZIPS=(pulsopay-*-"${NEXT_VERSION}".zip)
+          if [ "${#ZIPS[@]}" -eq 0 ]; then
+            echo "No plugin zip artifacts found for version ${NEXT_VERSION}" >&2
+            exit 1
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$TAG" -m "Release $TAG"
           git push origin "$TAG"
-          gh release create "$TAG" "pulsopay-${NEXT_VERSION}.zip" \
+          gh release create "$TAG" "${ZIPS[@]}" \
             --title "PulsoPay $TAG" \
             --generate-notes

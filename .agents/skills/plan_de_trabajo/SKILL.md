@@ -59,3 +59,9 @@ description: Plan de trabajo estricto de 10 horas en 5 fases para construir e in
 - [ ] **5.1** Probar flujo completo en la tienda en vivo: Carrito -> Checkout CoDi -> Simulación/Pago real -> Orden `processing` -> Actualización del Widget de Ahorro.
 - [ ] **5.2** Probar flujo MCP: pedir reporte de ahorro y generar un cobro desde el chat.
 - [ ] **5.3** Grabar video demo de 2 minutos y subir `.zip` a GitHub Releases.
+
+## Fase 6: Plugin Universal WordPress + Dual Release
+- [ ] **6.1** Crear `/plugin/pulsopay-wp/` con `pulsopay-wp.php` y página de ajustes en **Ajustes → PulsoPay** (`store_id`, `pey_api_key`, `aws_api_url`, `enable_qr`, `enable_push`, `demo_mode`, `demo_secret`).
+- [ ] **6.2** Implementar shortcode `[pulsopay amount="150" concept="Servicio"]` que cree el cobro del lado servidor vía `admin-ajax.php`, muestre el QR escaneable (`qrcodejs`), temporizador de 10 min y polling cada 3 s.
+- [ ] **6.3** Reutilizar el Dashboard Widget de Ahorro (`GET /metrics/savings`) para sitios WordPress sin WooCommerce.
+- [ ] **6.4** Empaquetar y publicar ambos zips (`pulsopay-woocommerce-X.Y.Z.zip` y `pulsopay-wp-X.Y.Z.zip`) en GitHub Releases.

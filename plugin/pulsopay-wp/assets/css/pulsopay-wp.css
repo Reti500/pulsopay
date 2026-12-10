@@ -1,0 +1,144 @@
+.pulsopay-wp-card {
+	max-width: 440px;
+	margin: 20px auto;
+	padding: 22px;
+	border: 1px solid #e2e8f0;
+	border-radius: 12px;
+	background: #ffffff;
+	box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
+	text-align: center;
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.pulsopay-wp-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	margin-bottom: 10px;
+}
+
+.pulsopay-wp-title {
+	font-size: 1.05rem;
+	font-weight: 700;
+	color: #0f172a;
+}
+
+.pulsopay-wp-badge {
+	padding: 4px 10px;
+	border-radius: 9999px;
+	font-size: 0.72rem;
+	font-weight: 700;
+	background: #e2e8f0;
+	color: #334155;
+}
+
+.pulsopay-wp-badge--pending {
+	background: #fef3c7;
+	color: #92400e;
+}
+
+.pulsopay-wp-badge--paid {
+	background: #d1fae5;
+	color: #065f46;
+}
+
+.pulsopay-wp-badge--expired {
+	background: #fee2e2;
+	color: #991b1b;
+}
+
+.pulsopay-wp-amount {
+	font-size: 1.65rem;
+	font-weight: 800;
+	color: #0f172a;
+	margin: 6px 0 14px;
+}
+
+.pulsopay-wp-modes {
+	text-align: left;
+	margin-bottom: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.pulsopay-wp-phone-wrap {
+	margin-bottom: 12px;
+}
+
+.pulsopay-wp-phone-wrap input {
+	width: 100%;
+	padding: 10px;
+	border: 1px solid #cbd5e1;
+	border-radius: 8px;
+}
+
+.pulsopay-wp-ref {
+	font-size: 0.85rem;
+	color: #475569;
+	margin-bottom: 12px;
+}
+
+.pulsopay-wp-qr-box {
+	padding: 14px;
+	background: #f8fafc;
+	border: 1px dashed #cbd5e1;
+	border-radius: 10px;
+	margin-bottom: 12px;
+}
+
+.pulsopay-wp-qr-canvas {
+	display: flex;
+	justify-content: center;
+	background: #ffffff;
+	padding: 10px;
+	border-radius: 8px;
+	width: fit-content;
+	margin: 0 auto;
+}
+
+.pulsopay-wp-timer {
+	font-size: 0.92rem;
+	color: #334155;
+	margin-bottom: 12px;
+}
+
+.pulsopay-wp-actions {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.pulsopay-wp-btn {
+	display: inline-block;
+	width: 100%;
+	padding: 11px 16px;
+	border: none;
+	border-radius: 8px;
+	font-weight: 600;
+	font-size: 0.95rem;
+	cursor: pointer;
+	text-decoration: none;
+}
+
+.pulsopay-wp-btn--primary {
+	background: #059669;
+	color: #ffffff;
+}
+
+.pulsopay-wp-btn--secondary {
+	background: #0f172a;
+	color: #ffffff;
+}
+
+.pulsopay-wp-btn--demo {
+	background: #4f46e5;
+	color: #ffffff;
+}
+
+.pulsopay-wp-message {
+	margin-top: 12px;
+	font-size: 0.88rem;
+	color: #334155;
+}
