@@ -80,9 +80,7 @@ class CoDiFlowStack(Stack):
             },
         )
         check_status_fn = create_lambda("CheckStatusFn", "check_status.handler")
-        get_savings_fn = create_lambda(
-            "GetSavingsFn", "stub_handler.handler", "GET /metrics/savings"
-        )
+        get_savings_fn = create_lambda("GetSavingsFn", "get_savings.handler")
         simulate_webhook_fn = create_lambda(
             "SimulateWebhookFn", "stub_handler.handler", "POST /dev/simulate-webhook"
         )
