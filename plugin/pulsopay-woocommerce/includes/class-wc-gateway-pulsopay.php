@@ -73,7 +73,7 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 	 */
 	public function __construct() {
 		$this->id                 = 'pulsopay_codi';
-		$this->icon               = '';
+		$this->icon               = PULSOPAY_PLUGIN_URL . 'assets/img/pulsopay-icon.svg';
 		$this->has_fields         = true;
 		$this->method_title       = __( 'PulsoPay (CoDi® vía PEY)', 'pulsopay-woocommerce' );
 		$this->method_description = __( 'Acepta pagos instantáneos cuenta a cuenta con CoDi® vía PEY con 0% de comisión.', 'pulsopay-woocommerce' );
@@ -102,10 +102,10 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 			'woocommerce_receipt_' . $this->id,
 			array( $this, 'render_receipt_page' )
 		);
-		add_action( 'wp_ajax_pulsopay_reissue_charge', array( $this, 'ajax_reissue_charge' ) );
-		add_action( 'wp_ajax_nopriv_pulsopay_reissue_charge', array( $this, 'ajax_reissue_charge' ) );
-		add_action( 'wp_ajax_pulsopay_simulate_payment', array( $this, 'ajax_simulate_payment' ) );
-		add_action( 'wp_ajax_nopriv_pulsopay_simulate_payment', array( $this, 'ajax_simulate_payment' ) );
+		add_action(
+			'woocommerce_thankyou_' . $this->id,
+			array( $this, 'maybe_empty_cart_on_thankyou' )
+		);
 		add_action( 'woocommerce_api_pey_codi_webhook', array( $this, 'handle_aws_webhook' ) );
 	}
 
@@ -186,14 +186,14 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 				'default' => 'yes',
 			),
 			'demo_mode'     => array(
-				'title'       => __( 'Modo Demo (Jueces / Pruebas)', 'pulsopay-woocommerce' ),
+				'title'       => __( 'Modo Demo', 'pulsopay-woocommerce' ),
 				'type'        => 'checkbox',
 				'label'       => __( 'Mostrar botón para simular pago CoDi en la pantalla de cobro', 'pulsopay-woocommerce' ),
 				'default'     => 'no',
 				'description' => __( 'Desactivar en producción. Requiere configurar el Secreto Demo.', 'pulsopay-woocommerce' ),
 			),
 			'demo_secret'   => array(
-				'title'       => __( 'Secreto Demo (X-Demo-Secret)', 'pulsopay-woocommerce' ),
+				'title'       => __( 'Secreto Demo', 'pulsopay-woocommerce' ),
 				'type'        => 'password',
 				'description' => __( 'Debe coincidir con DEMO_SIMULATE_SECRET en AWS cuando el Modo Demo está activo.', 'pulsopay-woocommerce' ),
 				'default'     => '',
@@ -352,8 +352,11 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 			$payload['phone'] = $phone;
 		}
 
+		$endpoint = $this->aws_api_url . '/charges';
+		$logger   = function_exists( 'wc_get_logger' ) ? wc_get_logger() : null;
+
 		$response = wp_remote_post(
-			$this->aws_api_url . '/charges',
+			$endpoint,
 			array(
 				'timeout' => 15,
 				'headers' => array(
@@ -365,7 +368,16 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 		);
 
 		if ( is_wp_error( $response ) ) {
-			return $response;
+			if ( $logger ) {
+				$logger->error(
+					sprintf( 'PulsoPay WP_Error calling %s: %s', $endpoint, $response->get_error_message() ),
+					array( 'source' => 'pulsopay-codi' )
+				);
+			}
+			return new WP_Error(
+				'pulsopay_connection_error',
+				__( 'No fue posible generar el cobro CoDi® en este momento. Intenta de nuevo.', 'pulsopay-woocommerce' )
+			);
 		}
 
 		$status_code = (int) wp_remote_retrieve_response_code( $response );
@@ -373,10 +385,17 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 		$data        = json_decode( $raw_body, true );
 
 		if ( $status_code < 200 || $status_code >= 300 || ! is_array( $data ) || empty( $data['pey_reference'] ) ) {
-			$err_msg = is_array( $data ) && ! empty( $data['error'] )
-				? sanitize_text_field( (string) $data['error'] )
-				: __( 'No fue posible generar el cobro CoDi® en este momento.', 'pulsopay-woocommerce' );
-			return new WP_Error( 'pulsopay_api_error', $err_msg );
+			if ( $logger ) {
+				$logger->error(
+					sprintf( 'PulsoPay HTTP %d from %s | Body: %s', $status_code, $endpoint, $raw_body ),
+					array( 'source' => 'pulsopay-codi' )
+				);
+			}
+
+			return new WP_Error(
+				'pulsopay_api_error',
+				__( 'No fue posible generar el cobro CoDi® en este momento. Intenta de nuevo.', 'pulsopay-woocommerce' )
+			);
 		}
 
 		$pey_reference = sanitize_text_field( (string) $data['pey_reference'] );
@@ -438,14 +457,22 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 			return array( 'result' => 'failure' );
 		}
 
-		if ( function_exists( 'WC' ) && WC()->cart ) {
-			WC()->cart->empty_cart();
-		}
-
 		return array(
 			'result'   => 'success',
 			'redirect' => $order->get_checkout_payment_url( true ),
 		);
+	}
+
+	/**
+	 * Empty WooCommerce cart only once the order is confirmed as paid on the thank-you page.
+	 *
+	 * @param int $order_id WooCommerce order ID.
+	 */
+	public function maybe_empty_cart_on_thankyou( $order_id ) {
+		$order = wc_get_order( $order_id );
+		if ( $order && $order->is_paid() && function_exists( 'WC' ) && WC()->cart ) {
+			WC()->cart->empty_cart();
+		}
 	}
 
 	/**
@@ -496,9 +523,16 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 			PULSOPAY_VERSION
 		);
 		wp_enqueue_script(
+			'pulsopay-qrcodejs',
+			'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js',
+			array(),
+			'1.0.0',
+			true
+		);
+		wp_enqueue_script(
 			'pulsopay-codi-polling',
 			PULSOPAY_PLUGIN_URL . 'assets/js/codi-polling.js',
-			array(),
+			array( 'pulsopay-qrcodejs' ),
 			PULSOPAY_VERSION,
 			true
 		);
@@ -509,6 +543,7 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 				'reference'      => $pey_reference,
 				'statusEndpoint' => $this->aws_api_url . '/charges/' . rawurlencode( $pey_reference ),
 				'expiresAt'      => $expires_at,
+				'qrData'         => $qr_data,
 				'thankYouUrl'    => $this->get_return_url( $order ),
 				'ajaxUrl'        => admin_url( 'admin-ajax.php' ),
 				'nonce'          => wp_create_nonce( 'pulsopay_receipt_action' ),
@@ -520,7 +555,10 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 		?>
 		<div class="pulsopay-receipt-card">
 			<div class="pulsopay-receipt-header">
-				<h3 class="pulsopay-receipt-title"><?php esc_html_e( 'Paga con CoDi® vía PEY', 'pulsopay-woocommerce' ); ?></h3>
+				<div class="pulsopay-brand">
+					<img src="<?php echo esc_url( PULSOPAY_PLUGIN_URL . 'assets/img/pulsopay-icon.svg' ); ?>" alt="PulsoPay" width="28" height="28" />
+					<h3 class="pulsopay-receipt-title"><?php esc_html_e( 'Paga con CoDi® vía PEY', 'pulsopay-woocommerce' ); ?></h3>
+				</div>
 				<span id="pulsopay-status-badge" class="pulsopay-badge pulsopay-badge--pending">PENDING</span>
 			</div>
 
@@ -546,9 +584,14 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 					<?php if ( 0 === strpos( $qr_data, 'data:image/' ) || 0 === strpos( $qr_data, 'https://' ) || 0 === strpos( $qr_data, 'http://' ) ) : ?>
 						<img src="<?php echo esc_attr( $qr_data ); ?>" alt="<?php esc_attr_e( 'Código QR CoDi®', 'pulsopay-woocommerce' ); ?>" />
 					<?php else : ?>
-						<code class="pulsopay-qr-raw"><?php echo esc_html( $qr_data ); ?></code>
+						<div id="pulsopay-qr-canvas" class="pulsopay-qr-canvas" aria-label="<?php esc_attr_e( 'Código QR CoDi®', 'pulsopay-woocommerce' ); ?>"></div>
 					<?php endif; ?>
 				</div>
+				<ol class="pulsopay-steps">
+					<li><?php esc_html_e( 'Abre la app de tu banco en tu celular.', 'pulsopay-woocommerce' ); ?></li>
+					<li><?php esc_html_e( 'Entra a CoDi® / Pagar con QR y escanea este código.', 'pulsopay-woocommerce' ); ?></li>
+					<li><?php esc_html_e( 'Autoriza el pago; esta página se actualizará sola en segundos.', 'pulsopay-woocommerce' ); ?></li>
+				</ol>
 			<?php endif; ?>
 
 			<div class="pulsopay-timer-box">
@@ -571,7 +614,7 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 
 				<?php if ( $this->demo_mode && ! empty( $this->demo_secret ) ) : ?>
 					<button type="button" id="pulsopay-demo-btn" class="pulsopay-btn pulsopay-btn--demo">
-						<?php esc_html_e( 'Simular Pago CoDi (Demo Jueces)', 'pulsopay-woocommerce' ); ?>
+						<?php esc_html_e( 'Simular Pago CoDi', 'pulsopay-woocommerce' ); ?>
 					</button>
 				<?php endif; ?>
 			</div>
@@ -650,8 +693,11 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 			return;
 		}
 
+		$endpoint = $this->aws_api_url . '/dev/simulate-webhook';
+		$logger   = function_exists( 'wc_get_logger' ) ? wc_get_logger() : null;
+
 		$response = wp_remote_post(
-			$this->aws_api_url . '/dev/simulate-webhook',
+			$endpoint,
 			array(
 				'timeout' => 15,
 				'headers' => array(
@@ -667,13 +713,33 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 		);
 
 		if ( is_wp_error( $response ) ) {
-			wp_send_json_error( array( 'message' => $response->get_error_message() ), 502 );
+			if ( $logger ) {
+				$logger->error(
+					sprintf( 'PulsoPay simulate WP_Error calling %s: %s', $endpoint, $response->get_error_message() ),
+					array( 'source' => 'pulsopay-codi' )
+				);
+			}
+			wp_send_json_error(
+				array( 'message' => __( 'No fue posible simular el pago en este momento. Intenta de nuevo.', 'pulsopay-woocommerce' ) ),
+				502
+			);
 			return;
 		}
 
 		$status_code = (int) wp_remote_retrieve_response_code( $response );
+		$raw_body    = wp_remote_retrieve_body( $response );
+
 		if ( $status_code < 200 || $status_code >= 300 ) {
-			wp_send_json_error( array( 'message' => __( 'Error al simular el pago en AWS.', 'pulsopay-woocommerce' ) ), $status_code );
+			if ( $logger ) {
+				$logger->error(
+					sprintf( 'PulsoPay simulate HTTP %d from %s | Body: %s', $status_code, $endpoint, $raw_body ),
+					array( 'source' => 'pulsopay-codi' )
+				);
+			}
+			wp_send_json_error(
+				array( 'message' => __( 'No fue posible simular el pago en este momento. Intenta de nuevo.', 'pulsopay-woocommerce' ) ),
+				$status_code
+			);
 			return;
 		}
 

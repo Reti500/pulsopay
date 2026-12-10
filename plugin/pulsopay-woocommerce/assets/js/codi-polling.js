@@ -12,6 +12,19 @@
 	var reissueWrapEl = document.getElementById('pulsopay-reissue-wrap');
 	var reissueBtnEl = document.getElementById('pulsopay-reissue-btn');
 	var demoBtnEl = document.getElementById('pulsopay-demo-btn');
+	var qrCanvasEl = document.getElementById('pulsopay-qr-canvas');
+
+	if (qrCanvasEl && cfg.qrData && typeof window.QRCode === 'function') {
+		qrCanvasEl.innerHTML = '';
+		new window.QRCode(qrCanvasEl, {
+			text: cfg.qrData,
+			width: 240,
+			height: 240,
+			colorDark: '#0f172a',
+			colorLight: '#ffffff',
+			correctLevel: window.QRCode.CorrectLevel.M
+		});
+	}
 
 	var isFinished = false;
 	var pollTimerId = null;

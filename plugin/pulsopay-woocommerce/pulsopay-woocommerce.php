@@ -3,7 +3,7 @@
  * Plugin Name:       PulsoPay - CoDi® vía PEY para WooCommerce
  * Plugin URI:        https://github.com/Reti500/pulsopay
  * Description:       Acepta pagos instantáneos cuenta a cuenta con CoDi® vía PEY en WooCommerce con dashboard de ahorro en comisiones.
- * Version:           1.0.0
+ * Version:           1.0.6
  * Author:            PulsoPay
  * License:           MIT
  * License URI:       https://opensource.org/licenses/MIT
@@ -15,7 +15,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'PULSOPAY_VERSION', '1.0.0' );
+define( 'PULSOPAY_VERSION', '1.0.6' );
 define( 'PULSOPAY_PLUGIN_FILE', __FILE__ );
 define( 'PULSOPAY_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'PULSOPAY_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -75,6 +75,11 @@ function pulsopay_init_plugin() {
 	if ( file_exists( $gateway_file ) ) {
 		require_once $gateway_file;
 		add_filter( 'woocommerce_payment_gateways', 'pulsopay_add_gateway_class' );
+
+		add_action( 'wp_ajax_pulsopay_reissue_charge', 'pulsopay_dispatch_ajax_reissue' );
+		add_action( 'wp_ajax_nopriv_pulsopay_reissue_charge', 'pulsopay_dispatch_ajax_reissue' );
+		add_action( 'wp_ajax_pulsopay_simulate_payment', 'pulsopay_dispatch_ajax_simulate' );
+		add_action( 'wp_ajax_nopriv_pulsopay_simulate_payment', 'pulsopay_dispatch_ajax_simulate' );
 	}
 
 	$widget_file = PULSOPAY_PLUGIN_DIR . 'includes/class-pulsopay-dashboard-widget.php';
@@ -83,3 +88,45 @@ function pulsopay_init_plugin() {
 	}
 }
 add_action( 'plugins_loaded', 'pulsopay_init_plugin', 11 );
+
+/**
+ * Dispatch AJAX charge reissue even when WooCommerce does not instantiate payment gateways.
+ */
+function pulsopay_dispatch_ajax_reissue() {
+	if ( class_exists( 'WC_Gateway_PulsoPay' ) ) {
+		( new WC_Gateway_PulsoPay() )->ajax_reissue_charge();
+	}
+}
+
+/**
+ * Dispatch AJAX demo payment simulation even when WooCommerce does not instantiate payment gateways.
+ */
+function pulsopay_dispatch_ajax_simulate() {
+	if ( class_exists( 'WC_Gateway_PulsoPay' ) ) {
+		( new WC_Gateway_PulsoPay() )->ajax_simulate_payment();
+	}
+}
+
+/**
+ * Register PulsoPay payment method integration for WooCommerce Checkout Block.
+ */
+function pulsopay_register_blocks_support() {
+	if ( ! class_exists( '\Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType' ) ) {
+		return;
+	}
+
+	$blocks_file = PULSOPAY_PLUGIN_DIR . 'includes/class-pulsopay-blocks-support.php';
+	if ( ! file_exists( $blocks_file ) ) {
+		return;
+	}
+
+	require_once $blocks_file;
+
+	add_action(
+		'woocommerce_blocks_payment_method_type_registration',
+		function ( \Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry $payment_method_registry ) {
+			$payment_method_registry->register( new PulsoPay_Blocks_Support() );
+		}
+	);
+}
+add_action( 'woocommerce_blocks_loaded', 'pulsopay_register_blocks_support' );
