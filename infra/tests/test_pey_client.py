@@ -108,6 +108,22 @@ class TestPeyClient(unittest.TestCase):
             self.client.create_push_charge(amount_mxn=100, phone="55123")
 
     @patch("urllib.request.urlopen")
+    def test_sanitizes_long_alphanumeric_num_ref_to_7_digits(
+        self, mock_urlopen: MagicMock
+    ) -> None:
+        mock_urlopen.return_value = _FakeResponse(200, {"codiQrId": "01QR777"})
+
+        self.client.create_qr_charge(
+            amount_mxn=10,
+            concept="E2E",
+            num_ref="e2e-1796889869",
+        )
+
+        req = mock_urlopen.call_args[0][0]
+        sent_body = json.loads(req.data.decode("utf-8"))
+        self.assertEqual(sent_body["numRef"], "6889869")
+
+    @patch("urllib.request.urlopen")
     def test_http_error_raises_pey_api_error(self, mock_urlopen: MagicMock) -> None:
         mock_urlopen.side_effect = urllib.error.HTTPError(
             url="https://api.pey.mx/codi/qr",

@@ -11,9 +11,9 @@ logger.setLevel(logging.INFO)
 
 DEFAULT_PEY_API_BASE_URL = "https://api.pey.mx"
 
-# TODO: Confirmar campo exacto con docs de PEY para la respuesta sincrona de POST /codi/qr y POST /codi/pn
-PEY_RESPONSE_REFERENCE_KEYS = ("transactionId", "codiQrId", "id", "reference")
-PEY_RESPONSE_QR_KEYS = ("qrCode", "qr", "qrData", "qrImage", "data")
+# Confirmado en prueba real POST /codi/qr -> {"id", "qrString"}
+PEY_RESPONSE_REFERENCE_KEYS = ("id", "transactionId", "codiQrId", "reference")
+PEY_RESPONSE_QR_KEYS = ("qrString", "qrCode", "qr", "qrData", "qrImage", "data")
 PEY_RESPONSE_DEEPLINK_KEYS = ("deepLink", "deeplink", "url", "paymentUrl")
 
 _TEN_DIGIT_PHONE_RE = re.compile(r"^\d{10}$")
@@ -36,6 +36,16 @@ def _first_present(data: dict[str, Any], keys: tuple[str, ...]) -> Any:
         if value not in (None, ""):
             return value
     return None
+
+
+def _sanitize_num_ref(num_ref: str | None) -> str | None:
+    """Format numRef per CoDi/PEY rules: digits only, maximum 7 digits."""
+    if not num_ref:
+        return None
+    digits = re.sub(r"\D", "", str(num_ref))
+    if not digits:
+        return None
+    return digits[-7:]
 
 
 class PeyClient:
@@ -76,8 +86,9 @@ class PeyClient:
             "concept": concept.strip(),
             "expiration": int(expiration_seconds),
         }
-        if num_ref:
-            payload["numRef"] = str(num_ref)
+        clean_num_ref = _sanitize_num_ref(num_ref)
+        if clean_num_ref:
+            payload["numRef"] = clean_num_ref
         if bank_account_id:
             payload["bankAccountId"] = bank_account_id
         if metadata is not None:
@@ -111,8 +122,9 @@ class PeyClient:
         }
         if concept and concept.strip():
             payload["concept"] = concept.strip()
-        if num_ref:
-            payload["numRef"] = str(num_ref)
+        clean_num_ref = _sanitize_num_ref(num_ref)
+        if clean_num_ref:
+            payload["numRef"] = clean_num_ref
         if bank_account_id:
             payload["bankAccountId"] = bank_account_id
         if metadata is not None:

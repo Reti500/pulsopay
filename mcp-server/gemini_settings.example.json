@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "pulsopay": {
+      "command": "/Users/ricardogonzalez/SG/pulsopay/mcp-server/.venv/bin/python",
+      "args": [
+        "/Users/ricardogonzalez/SG/pulsopay/mcp-server/server.py"
+      ],
+      "env": {
+        "AWS_REGION": "us-east-1",
+        "TABLE_NAME": "PeyCodiTransactions",
+        "AWS_API_URL": "https://baffg30si5.execute-api.us-east-1.amazonaws.com",
+        "DEFAULT_STORE_ID": "tu-tienda-mx",
+        "PEY_API_KEY": "pey_reemplaza_con_tu_api_key",
+        "WC_CALLBACK_URL": "https://tu-tienda.mx/wc-api/pey_codi_webhook"
+      }
+    }
+  }
+}
