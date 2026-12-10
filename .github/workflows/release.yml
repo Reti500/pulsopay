@@ -1,0 +1,79 @@
+name: Release Plugin
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Tag & Publish Plugin Release
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, '[skip release]')"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up PHP 8.2
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          tools: none
+
+      - name: Calculate next semantic version
+        id: version
+        run: |
+          LATEST_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)"
+          if [ -z "$LATEST_TAG" ]; then
+            BASE_VER="$(sed -n 's/^[[:space:]]*\*[[:space:]]*Version:[[:space:]]*\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' plugin/pulsopay-woocommerce/pulsopay-woocommerce.php | head -n 1)"
+            BASE_VER="${BASE_VER:-1.0.0}"
+          else
+            BASE_VER="${LATEST_TAG#v}"
+          fi
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_VER"
+          COMMIT_MSG="$(git log -1 --pretty=%B | tr '[:upper:]' '[:lower:]')"
+
+          if echo "$COMMIT_MSG" | grep -qw "major"; then
+            MAJOR=$((MAJOR + 1))
+            MINOR=0
+            PATCH=0
+          elif echo "$COMMIT_MSG" | grep -qw "minor"; then
+            MINOR=$((MINOR + 1))
+            PATCH=0
+          else
+            PATCH=$((PATCH + 1))
+          fi
+
+          NEXT_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          echo "next_version=${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Previous: ${BASE_VER} -> Next: ${NEXT_VERSION}"
+
+      - name: Stamp version and build plugin zip
+        env:
+          NEXT_VERSION: ${{ steps.version.outputs.next_version }}
+        run: |
+          sed -i "s/^\([[:space:]]*\*[[:space:]]*Version:[[:space:]]*\).*/\1${NEXT_VERSION}/" plugin/pulsopay-woocommerce/pulsopay-woocommerce.php
+          sed -i "s/define( 'PULSOPAY_VERSION', '[^']*' );/define( 'PULSOPAY_VERSION', '${NEXT_VERSION}' );/" plugin/pulsopay-woocommerce/pulsopay-woocommerce.php
+          bash plugin/build-zip.sh
+          ls -lh "pulsopay-${NEXT_VERSION}.zip"
+
+      - name: Create Git tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          NEXT_VERSION: ${{ steps.version.outputs.next_version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "$TAG"
+          gh release create "$TAG" "pulsopay-${NEXT_VERSION}.zip" \
+            --title "PulsoPay $TAG" \
+            --generate-notes
