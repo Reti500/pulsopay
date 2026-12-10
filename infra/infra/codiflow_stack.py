@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from aws_cdk import (
@@ -47,11 +48,16 @@ class CoDiFlowStack(Stack):
         lambdas_dir = str(Path(__file__).resolve().parent.parent / "lambdas")
 
         def create_lambda(
-            fn_id: str, handler: str, route_name: str | None = None
+            fn_id: str,
+            handler: str,
+            route_name: str | None = None,
+            extra_env: dict[str, str] | None = None,
         ) -> _lambda.Function:
             env = {"TABLE_NAME": transactions_table.table_name}
             if route_name:
                 env["ROUTE_NAME"] = route_name
+            if extra_env:
+                env.update(extra_env)
             fn = _lambda.Function(
                 self,
                 fn_id,
@@ -66,7 +72,12 @@ class CoDiFlowStack(Stack):
 
         create_charge_fn = create_lambda("CreateChargeFn", "create_charge.handler")
         pey_webhook_fn = create_lambda(
-            "PeyWebhookFn", "stub_handler.handler", "POST /webhooks/pey"
+            "PeyWebhookFn",
+            "pey_webhook.handler",
+            extra_env={
+                "PEY_WEBHOOK_SECRET": os.getenv("PEY_WEBHOOK_SECRET", ""),
+                "WC_SHARED_SECRET": os.getenv("WC_SHARED_SECRET", ""),
+            },
         )
         check_status_fn = create_lambda(
             "CheckStatusFn", "stub_handler.handler", "GET /charges/{reference}"
