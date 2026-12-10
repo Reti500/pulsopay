@@ -62,8 +62,20 @@ Si quieres probar PulsoPay en cuestión de minutos usando la infraestructura ya 
 PulsoPay está publicado bajo **licencia MIT**. Cualquier empresa o desarrollador puede alojar y compilar todo el ecosistema en su propia infraestructura (entrando cómodamente en el **AWS Free Tier** para volúmenes iniciales):
 
 1. **Clonar el repositorio:** `git clone git@github.com:Reti500/pulsopay.git`
-2. **Configurar secretos locales:** copiar `infra/.env.example` a `infra/.env` con `PEY_WEBHOOK_SECRET`, `WC_SHARED_SECRET` y `DEMO_SIMULATE_SECRET`.
-3. **Desplegar nube con AWS CDK:** crear entorno virtual en `infra/`, instalar `requirements.txt` y ejecutar `cdk deploy` para aprovisionar DynamoDB, API Gateway y las 5 Lambdas (obtendrás `ApiBaseUrl` como salida).
+2. **Configurar variables de entorno locales (`infra/.env`):** crea el archivo `infra/.env` (ignorado por Git) con las siguientes variables:
+   - **`PEY_WEBHOOK_SECRET`**: Secreto de Standard Webhooks que firma los avisos de pago entrantes desde PEY.
+     - *Dónde obtenerlo:* Panel de Desarrollador de [pey.mx](https://pey.mx) al registrar la URL `https://<tu-api-gateway>/webhooks/pey`.
+     - *Ejemplo:* `PEY_WEBHOOK_SECRET=whsec_tu_secreto_generado_en_pey`
+   - **`WC_SHARED_SECRET`**: Clave secreta HMAC compartida entre tu backend AWS y tu tienda WooCommerce para validar el callback de orden pagada.
+     - *Dónde obtenerla:* La generas tú mismo (p. ej. `openssl rand -hex 32`) y la pegas exactamente igual en los ajustes de WooCommerce.
+     - *Ejemplo:* `WC_SHARED_SECRET=a1b2c3d4e5f6...clave_aleatoria_larga`
+   - **`DEMO_SIMULATE_SECRET`**: Clave privada que protege el endpoint de simulación (`/dev/simulate-webhook`) cuando activas el Modo Demo en WordPress.
+     - *Dónde obtenerla:* La generas tú mismo (`openssl rand -hex 16`) y la pegas en el campo **Secreto Demo** del plugin (déjala vacía en producción si quieres deshabilitar la simulación).
+     - *Ejemplo:* `DEMO_SIMULATE_SECRET=f9e8d7c6b5a4...clave_demo`
+   - **`PEY_API_KEY`** *(solo para correr pruebas E2E locales como `infra/tests/e2e_smoke.py`; en producción cada comercio la guarda en su WordPress)*: Tu llave Bearer de PEY.
+     - *Dónde obtenerla:* Sección de API Keys en [pey.mx](https://pey.mx).
+     - *Ejemplo:* `PEY_API_KEY=sk_live_tu_llave_privada_de_pey`
+3. **Desplegar nube con AWS CDK:** crear entorno virtual en `infra/`, instalar `requirements.txt`, cargar `infra/.env` y ejecutar `cdk deploy` para aprovisionar DynamoDB, API Gateway y las 5 Lambdas (obtendrás `ApiBaseUrl` como salida).
 4. **Compilar los plugins:** ejecutar `bash plugin/build-zip.sh` para validar sintaxis PHP (`php -l`) y generar los `.zip` instalables de WordPress y WooCommerce listos para subir (o automatizar todo vía GitHub Actions en `.github/workflows/release.yml`).
 
 ---

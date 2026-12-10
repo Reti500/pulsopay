@@ -3,6 +3,8 @@ import logging
 import os
 from typing import Any
 
+from security import AuthError, verify_store_hmac
+
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
@@ -52,6 +54,20 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     store_id = str(query_params.get("store_id", "")).strip()
     if not store_id:
         return _json_response(400, {"error": "store_id query parameter is required"})
+
+    shared_secret = os.environ.get("WC_SHARED_SECRET", "")
+    try:
+        verify_store_hmac(
+            headers=event.get("headers") or {},
+            message=f"GET:/metrics/savings:{store_id}",
+            shared_secret=shared_secret,
+        )
+    except RuntimeError as exc:
+        logger.error(json.dumps({"event": "get_savings_config_error", "error": str(exc)}))
+        return _json_response(500, {"error": "Server authentication not configured"})
+    except AuthError as exc:
+        logger.warning(json.dumps({"event": "get_savings_unauthorized", "error": str(exc)}))
+        return _json_response(401, {"error": str(exc)})
 
     try:
         table = _get_table()

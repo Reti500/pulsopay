@@ -12,7 +12,8 @@ from typing import Any
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-REFERENCE_KEYS = ("codiQrId", "transactionId", "pey_reference")
+REFERENCE_KEYS = ("codiQrId", "transactionId", "id", "pey_reference")
+SUPPORTED_PAYMENT_EVENTS = ("codi.qr.payment_received", "codi.pn.payment_received")
 
 
 class WebhookSignatureError(Exception):
@@ -148,57 +149,42 @@ def notify_woocommerce(
 
 
 def _extract_reference(payload: dict[str, Any]) -> str | None:
-    """Extract the PEY charge reference from a webhook or simulation payload."""
-    for key in REFERENCE_KEYS:
-        val = payload.get(key)
-        if val not in (None, ""):
-            return str(val)
+    """Extract the PEY charge reference from top-level or nested payload.data."""
+    candidates = [payload]
+    nested_data = payload.get("data")
+    if isinstance(nested_data, dict):
+        candidates.append(nested_data)
+
+    for source in candidates:
+        for key in REFERENCE_KEYS:
+            val = source.get(key)
+            if val not in (None, ""):
+                return str(val)
     return None
 
 
-def reconcile_paid_transaction(
-    pey_reference: str, raw_payload: dict[str, Any]
+def _extract_webhook_amount_cents(raw_payload: dict[str, Any]) -> int | None:
+    """Extract paid amount in cents from PEY webhook payload (amount in MXN)."""
+    sources = [raw_payload]
+    if isinstance(raw_payload.get("data"), dict):
+        sources.append(raw_payload["data"])
+
+    for src in sources:
+        if src.get("amount") is not None:
+            try:
+                return int(round(float(src["amount"]) * 100))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _deliver_wc_callback(
+    table: Any,
+    pey_reference: str,
+    item: dict[str, Any],
+    paid_at: int,
 ) -> tuple[int, dict[str, Any]]:
-    """Idempotently mark a transaction as PAID in DynamoDB and notify WooCommerce."""
-    table = _get_table()
-    response = table.get_item(Key={"pey_reference": pey_reference})
-    item = response.get("Item")
-    if not item:
-        return 404, {"error": "Transaction not found", "pey_reference": pey_reference}
-
-    if item.get("status") == "PAID":
-        logger.info(
-            json.dumps(
-                {
-                    "event": "webhook_idempotent_skip",
-                    "pey_reference": pey_reference,
-                }
-            )
-        )
-        return 200, {
-            "status": "already_paid",
-            "pey_reference": pey_reference,
-            "idempotent": True,
-        }
-
-    paid_at = int(raw_payload.get("datePaid") or time.time())
-    try:
-        table.update_item(
-            Key={"pey_reference": pey_reference},
-            UpdateExpression="SET #s = :paid, paid_at = :paid_at",
-            ConditionExpression="#s <> :paid",
-            ExpressionAttributeNames={"#s": "status"},
-            ExpressionAttributeValues={":paid": "PAID", ":paid_at": paid_at},
-        )
-    except Exception as exc:
-        if getattr(exc, "response", {}).get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-            return 200, {
-                "status": "already_paid",
-                "pey_reference": pey_reference,
-                "idempotent": True,
-            }
-        raise
-
+    """Deliver signed callback to WooCommerce and return 502 on failure so PEY retries."""
     shared_secret = os.environ.get("WC_SHARED_SECRET", "")
     wc_payload = {
         "pey_reference": pey_reference,
@@ -213,22 +199,117 @@ def reconcile_paid_transaction(
         payload=wc_payload,
         shared_secret=shared_secret,
     )
+    table.update_item(
+        Key={"pey_reference": pey_reference},
+        UpdateExpression="SET wc_notified = :notified",
+        ExpressionAttributeValues={":notified": wc_notified},
+    )
 
     logger.info(
         json.dumps(
             {
-                "event": "transaction_marked_paid",
+                "event": "transaction_reconciled",
                 "pey_reference": pey_reference,
                 "order_id": item.get("order_id"),
                 "wc_notified": wc_notified,
             }
         )
     )
+
+    if not wc_notified:
+        return 502, {
+            "status": "PAID",
+            "pey_reference": pey_reference,
+            "wc_notified": False,
+            "error": "Failed to deliver callback to WooCommerce",
+        }
+
     return 200, {
         "status": "PAID",
         "pey_reference": pey_reference,
-        "wc_notified": wc_notified,
+        "wc_notified": True,
     }
+
+
+def reconcile_paid_transaction(
+    pey_reference: str,
+    raw_payload: dict[str, Any],
+    require_amount: bool = False,
+) -> tuple[int, dict[str, Any]]:
+    """Idempotently mark a transaction as PAID in DynamoDB and reliably notify WooCommerce."""
+    table = _get_table()
+    response = table.get_item(Key={"pey_reference": pey_reference})
+    item = response.get("Item")
+    if not item:
+        return 404, {"error": "Transaction not found", "pey_reference": pey_reference}
+
+    expected_cents = int(item.get("amount_cents", 0))
+    reported_cents = _extract_webhook_amount_cents(raw_payload)
+    if require_amount:
+        if reported_cents is None or reported_cents != expected_cents:
+            logger.warning(
+                json.dumps(
+                    {
+                        "event": "webhook_amount_mismatch",
+                        "pey_reference": pey_reference,
+                        "expected_cents": expected_cents,
+                        "reported_cents": reported_cents,
+                    }
+                )
+            )
+            return 400, {"error": "Webhook amount mismatch", "pey_reference": pey_reference}
+
+    if item.get("status") == "PAID":
+        if item.get("wc_notified") is True:
+            logger.info(
+                json.dumps(
+                    {
+                        "event": "webhook_idempotent_skip",
+                        "pey_reference": pey_reference,
+                    }
+                )
+            )
+            return 200, {
+                "status": "already_paid",
+                "pey_reference": pey_reference,
+                "idempotent": True,
+            }
+
+        paid_at = int(item.get("paid_at") or raw_payload.get("datePaid") or time.time())
+        return _deliver_wc_callback(table, pey_reference, item, paid_at)
+
+    paid_at = int(raw_payload.get("datePaid") or time.time())
+    try:
+        table.update_item(
+            Key={"pey_reference": pey_reference},
+            UpdateExpression="SET #s = :paid, paid_at = :paid_at, wc_notified = :notified_false",
+            ConditionExpression="#s <> :paid",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={
+                ":paid": "PAID",
+                ":paid_at": paid_at,
+                ":notified_false": False,
+            },
+        )
+    except Exception as exc:
+        if getattr(exc, "response", {}).get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            refetched = table.get_item(Key={"pey_reference": pey_reference}).get("Item")
+            if refetched and refetched.get("wc_notified") is True:
+                return 200, {
+                    "status": "already_paid",
+                    "pey_reference": pey_reference,
+                    "idempotent": True,
+                }
+            if refetched:
+                return _deliver_wc_callback(table, pey_reference, refetched, paid_at)
+            return 200, {
+                "status": "already_paid",
+                "pey_reference": pey_reference,
+                "idempotent": True,
+            }
+        raise
+
+    return _deliver_wc_callback(table, pey_reference, item, paid_at)
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
@@ -260,8 +341,11 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return _json_response(400, {"error": "JSON body must be an object"})
 
-    event_type = payload.get("type", "")
-    if event_type and event_type not in ("codi.qr.payment_received", "codi.pn.payment_received"):
+    event_type = str(payload.get("type", "")).strip()
+    if not event_type:
+        return _json_response(400, {"error": "Missing webhook event type"})
+
+    if event_type not in SUPPORTED_PAYMENT_EVENTS:
         logger.info(json.dumps({"event": "pey_webhook_ignored_type", "type": event_type}))
         return _json_response(200, {"status": "ignored", "type": event_type})
 
@@ -270,7 +354,9 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return _json_response(400, {"error": "Missing charge reference in webhook payload"})
 
     try:
-        status_code, resp_body = reconcile_paid_transaction(pey_reference, payload)
+        status_code, resp_body = reconcile_paid_transaction(
+            pey_reference, payload, require_amount=True
+        )
         return _json_response(status_code, resp_body)
     except Exception as exc:
         logger.error(

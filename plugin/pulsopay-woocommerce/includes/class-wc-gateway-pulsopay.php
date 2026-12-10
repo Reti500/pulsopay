@@ -352,18 +352,23 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 			$payload['phone'] = $phone;
 		}
 
-		$endpoint = $this->aws_api_url . '/charges';
-		$logger   = function_exists( 'wc_get_logger' ) ? wc_get_logger() : null;
+		$endpoint  = $this->aws_api_url . '/charges';
+		$logger    = function_exists( 'wc_get_logger' ) ? wc_get_logger() : null;
+		$json_body = wp_json_encode( $payload );
+		$timestamp = (string) time();
+		$signature = hash_hmac( 'sha256', $timestamp . '.' . $json_body, $this->shared_secret );
 
 		$response = wp_remote_post(
 			$endpoint,
 			array(
 				'timeout' => 15,
 				'headers' => array(
-					'Content-Type' => 'application/json',
-					'Accept'       => 'application/json',
+					'Content-Type'         => 'application/json',
+					'Accept'               => 'application/json',
+					'X-PulsoPay-Timestamp' => $timestamp,
+					'X-PulsoPay-Signature' => $signature,
 				),
-				'body'    => wp_json_encode( $payload ),
+				'body'    => $json_body,
 			)
 		);
 
@@ -581,8 +586,10 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 				</div>
 			<?php elseif ( '' !== $qr_data ) : ?>
 				<div class="pulsopay-qr-box">
-					<?php if ( 0 === strpos( $qr_data, 'data:image/' ) || 0 === strpos( $qr_data, 'https://' ) || 0 === strpos( $qr_data, 'http://' ) ) : ?>
+					<?php if ( 1 === preg_match( '/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+\/=]+$/', $qr_data ) ) : ?>
 						<img src="<?php echo esc_attr( $qr_data ); ?>" alt="<?php esc_attr_e( 'Código QR CoDi®', 'pulsopay-woocommerce' ); ?>" />
+					<?php elseif ( 0 === strpos( $qr_data, 'https://' ) ) : ?>
+						<img src="<?php echo esc_url( $qr_data ); ?>" alt="<?php esc_attr_e( 'Código QR CoDi®', 'pulsopay-woocommerce' ); ?>" />
 					<?php else : ?>
 						<div id="pulsopay-qr-canvas" class="pulsopay-qr-canvas" aria-label="<?php esc_attr_e( 'Código QR CoDi®', 'pulsopay-woocommerce' ); ?>"></div>
 					<?php endif; ?>
@@ -606,9 +613,13 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 					</a>
 				<?php endif; ?>
 
-				<div id="pulsopay-reissue-wrap" style="display:none;">
+				<div id="pulsopay-reissue-wrap" style="<?php echo ( 'push' === $charge_type ) ? 'display:block;' : 'display:none;'; ?>">
 					<button type="button" id="pulsopay-reissue-btn" class="pulsopay-btn pulsopay-btn--secondary">
-						<?php esc_html_e( 'Generar nuevo cobro CoDi', 'pulsopay-woocommerce' ); ?>
+						<?php
+						echo ( 'push' === $charge_type )
+							? esc_html__( 'Reenviar notificación Push CoDi®', 'pulsopay-woocommerce' )
+							: esc_html__( 'Generar nuevo cobro CoDi', 'pulsopay-woocommerce' );
+						?>
 					</button>
 				</div>
 
@@ -803,9 +814,22 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 
 		$status        = isset( $data['status'] ) ? sanitize_text_field( (string) $data['status'] ) : '';
 		$pey_reference = isset( $data['pey_reference'] ) ? sanitize_text_field( (string) $data['pey_reference'] ) : '';
+		$webhook_store = isset( $data['store_id'] ) ? sanitize_text_field( (string) $data['store_id'] ) : '';
 
 		if ( 'PAID' !== $status ) {
 			wp_send_json( array( 'status' => 'ignored' ), 200 );
+			return;
+		}
+
+		$expected_store = $this->store_id ?: $this->get_default_store_id();
+		if ( '' !== $webhook_store && $webhook_store !== $expected_store ) {
+			wp_send_json( array( 'error' => 'Store ID mismatch' ), 403 );
+			return;
+		}
+
+		$expected_ref = (string) $order->get_meta( '_pulsopay_pey_reference' );
+		if ( '' === $pey_reference || ( '' !== $expected_ref && ! hash_equals( $expected_ref, $pey_reference ) ) ) {
+			wp_send_json( array( 'error' => 'Charge reference mismatch' ), 400 );
 			return;
 		}
 

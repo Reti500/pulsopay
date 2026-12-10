@@ -98,7 +98,7 @@ class TestPeyClient(unittest.TestCase):
         self.assertEqual(req.get_header("Authorization"), "Bearer test_pey_key_123")
 
         sent_body = json.loads(req.data.decode("utf-8"))
-        self.assertEqual(sent_body["phone"], "5512345678")
+        self.assertEqual(sent_body["phoneNumber"], "5512345678")
         self.assertEqual(sent_body["amount"], 100.0)
         self.assertEqual(result["pey_reference"], "01M3QR5E7XHXMNZDEPFH3JAWS0")
         self.assertEqual(result["charge_type"], "push")

@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 from pey_client import PeyApiError, PeyClient
+from security import AuthError, validate_callback_url, verify_store_hmac
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -30,18 +31,20 @@ def _get_table():
     return boto3.resource("dynamodb").Table(table_name)
 
 
-def _parse_body(event: dict[str, Any]) -> dict[str, Any]:
-    """Decode and parse the JSON request body from an HTTP API v2 event."""
+def _extract_raw_body(event: dict[str, Any]) -> str:
+    """Extract raw body string exactly as sent for HMAC verification and JSON parsing."""
     raw_body = event.get("body")
     if raw_body is None:
         raise ValueError("Request body is required")
-
     if isinstance(raw_body, dict):
-        return raw_body
-
+        return json.dumps(raw_body, separators=(",", ":"))
     if event.get("isBase64Encoded"):
-        raw_body = base64.b64decode(raw_body).decode("utf-8")
+        return base64.b64decode(raw_body).decode("utf-8")
+    return str(raw_body)
 
+
+def _parse_body(raw_body: str) -> dict[str, Any]:
+    """Parse JSON object from raw request body."""
     parsed = json.loads(raw_body)
     if not isinstance(parsed, dict):
         raise ValueError("Request body must be a JSON object")
@@ -63,10 +66,9 @@ def _validate_payload(body: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("store_id is required")
     if not order_id:
         raise ValueError("order_id is required")
-    if not wc_callback_url or not (
-        wc_callback_url.startswith("https://") or wc_callback_url.startswith("http://")
-    ):
-        raise ValueError("wc_callback_url must be a valid HTTP/HTTPS URL")
+    wc_callback_url = validate_callback_url(
+        wc_callback_url, os.environ.get("ALLOWED_CALLBACK_HOSTS", "")
+    )
     if not pey_api_key:
         raise ValueError("pey_api_key is required")
     if charge_type not in ("qr", "push"):
@@ -95,7 +97,26 @@ def _validate_payload(body: dict[str, Any]) -> dict[str, Any]:
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """Create a CoDi charge in PEY and persist it in DynamoDB with 10-minute expiration."""
     try:
-        body = _parse_body(event)
+        raw_body = _extract_raw_body(event)
+    except ValueError as exc:
+        return _json_response(400, {"error": str(exc)})
+
+    shared_secret = os.environ.get("WC_SHARED_SECRET", "")
+    try:
+        verify_store_hmac(
+            headers=event.get("headers") or {},
+            message=raw_body,
+            shared_secret=shared_secret,
+        )
+    except RuntimeError as exc:
+        logger.error(json.dumps({"event": "create_charge_config_error", "error": str(exc)}))
+        return _json_response(500, {"error": "Server authentication not configured"})
+    except AuthError as exc:
+        logger.warning(json.dumps({"event": "create_charge_unauthorized", "error": str(exc)}))
+        return _json_response(401, {"error": str(exc)})
+
+    try:
+        body = _parse_body(raw_body)
         params = _validate_payload(body)
     except (ValueError, json.JSONDecodeError) as exc:
         logger.warning(json.dumps({"event": "create_charge_validation_error", "error": str(exc)}))

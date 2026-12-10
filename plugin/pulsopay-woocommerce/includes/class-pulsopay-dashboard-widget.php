@@ -61,7 +61,7 @@ class PulsoPay_Dashboard_Widget {
 	 * @param bool   $force       Whether to bypass transient cache.
 	 * @return array|WP_Error
 	 */
-	protected static function fetch_metrics( string $aws_api_url, string $store_id, bool $force = false ) {
+	protected static function fetch_metrics( string $aws_api_url, string $store_id, string $shared_secret, bool $force = false ) {
 		$cache_key = self::TRANSIENT_KEY . md5( $aws_api_url . '|' . $store_id );
 		if ( ! $force ) {
 			$cached = get_transient( $cache_key );
@@ -75,11 +75,18 @@ class PulsoPay_Dashboard_Widget {
 			untrailingslashit( $aws_api_url ) . '/metrics/savings'
 		);
 
+		$timestamp = (string) time();
+		$signature = hash_hmac( 'sha256', $timestamp . '.GET:/metrics/savings:' . $store_id, $shared_secret );
+
 		$response = wp_remote_get(
 			$endpoint,
 			array(
 				'timeout' => 10,
-				'headers' => array( 'Accept' => 'application/json' ),
+				'headers' => array(
+					'Accept'               => 'application/json',
+					'X-PulsoPay-Timestamp' => $timestamp,
+					'X-PulsoPay-Signature' => $signature,
+				),
 			)
 		);
 
@@ -122,8 +129,9 @@ class PulsoPay_Dashboard_Widget {
 		$force_refresh = isset( $_GET['pulsopay_refresh'], $_GET['_wpnonce'] )
 			&& wp_verify_nonce( sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ), 'pulsopay_refresh_savings' );
 
-		$store_id = self::resolve_store_id( is_array( $settings ) ? $settings : array() );
-		$metrics  = self::fetch_metrics( $aws_api_url, $store_id, $force_refresh );
+		$store_id      = self::resolve_store_id( is_array( $settings ) ? $settings : array() );
+		$shared_secret = isset( $settings['shared_secret'] ) ? (string) $settings['shared_secret'] : '';
+		$metrics       = self::fetch_metrics( $aws_api_url, $store_id, $shared_secret, $force_refresh );
 
 		if ( is_wp_error( $metrics ) ) {
 			printf(

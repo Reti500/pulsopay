@@ -20,7 +20,6 @@ class PulsoPay_WP_Shortcode {
 		add_action( 'wp_ajax_pulsopay_wp_create_charge', array( __CLASS__, 'ajax_create_charge' ) );
 		add_action( 'wp_ajax_nopriv_pulsopay_wp_create_charge', array( __CLASS__, 'ajax_create_charge' ) );
 		add_action( 'wp_ajax_pulsopay_wp_simulate_payment', array( __CLASS__, 'ajax_simulate_payment' ) );
-		add_action( 'wp_ajax_nopriv_pulsopay_wp_simulate_payment', array( __CLASS__, 'ajax_simulate_payment' ) );
 	}
 
 	/**
@@ -97,7 +96,7 @@ class PulsoPay_WP_Shortcode {
 			array(
 				'ajaxUrl'  => admin_url( 'admin-ajax.php' ),
 				'nonce'    => wp_create_nonce( 'pulsopay_wp_action' ),
-				'demoMode' => ( 'yes' === $settings['demo_mode'] && ! empty( $settings['demo_secret'] ) ),
+				'demoMode' => ( 'yes' === $settings['demo_mode'] && ! empty( $settings['demo_secret'] ) && current_user_can( 'manage_options' ) ),
 			)
 		);
 
@@ -166,7 +165,7 @@ class PulsoPay_WP_Shortcode {
 					<button type="button" class="pulsopay-wp-btn pulsopay-wp-btn--secondary" data-role="reissue-btn" style="display:none;">
 						<?php esc_html_e( 'Generar nuevo cobro CoDi', 'pulsopay-wp' ); ?>
 					</button>
-					<?php if ( 'yes' === $settings['demo_mode'] && ! empty( $settings['demo_secret'] ) ) : ?>
+					<?php if ( 'yes' === $settings['demo_mode'] && ! empty( $settings['demo_secret'] ) && current_user_can( 'manage_options' ) ) : ?>
 						<button type="button" class="pulsopay-wp-btn pulsopay-wp-btn--demo" data-role="demo-btn">
 							<?php esc_html_e( 'Simular Pago CoDi', 'pulsopay-wp' ); ?>
 						</button>
@@ -223,16 +222,23 @@ class PulsoPay_WP_Shortcode {
 			$payload['phone'] = $phone;
 		}
 
-		$endpoint = untrailingslashit( $settings['aws_api_url'] ) . '/charges';
+		$endpoint  = untrailingslashit( $settings['aws_api_url'] ) . '/charges';
+		$json_body = wp_json_encode( $payload );
+		$timestamp = (string) time();
+		$secret    = isset( $settings['shared_secret'] ) ? (string) $settings['shared_secret'] : '';
+		$signature = hash_hmac( 'sha256', $timestamp . '.' . $json_body, $secret );
+
 		$response = wp_remote_post(
 			$endpoint,
 			array(
 				'timeout' => 15,
 				'headers' => array(
-					'Content-Type' => 'application/json',
-					'Accept'       => 'application/json',
+					'Content-Type'         => 'application/json',
+					'Accept'               => 'application/json',
+					'X-PulsoPay-Timestamp' => $timestamp,
+					'X-PulsoPay-Signature' => $signature,
 				),
-				'body'    => wp_json_encode( $payload ),
+				'body'    => $json_body,
 			)
 		);
 
@@ -270,6 +276,11 @@ class PulsoPay_WP_Shortcode {
 	 */
 	public static function ajax_simulate_payment() {
 		check_ajax_referer( 'pulsopay_wp_action', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'No autorizado.', 'pulsopay-wp' ) ), 403 );
+			return;
+		}
 
 		$settings = pulsopay_wp_get_settings();
 		if ( 'yes' !== $settings['demo_mode'] || empty( $settings['demo_secret'] ) ) {

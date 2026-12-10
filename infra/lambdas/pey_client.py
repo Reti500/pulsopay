@@ -117,7 +117,7 @@ class PeyClient:
 
         payload: dict[str, Any] = {
             "amount": round(float(amount_mxn), 2),
-            "phone": normalized_phone,
+            "phoneNumber": normalized_phone,
             "expiration": int(expiration_seconds),
         }
         if concept and concept.strip():

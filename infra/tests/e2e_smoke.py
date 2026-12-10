@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Live E2E smoke test for Phase 5.1 against deployed AWS API Gateway + PEY API."""
 
+import hashlib
+import hmac
 import json
 import os
 import ssl
@@ -71,6 +73,19 @@ def _request_json(
         return exc.code, parsed
 
 
+def _sign_hmac(message: str, secret: str) -> dict[str, str]:
+    ts = str(int(time.time()))
+    sig = hmac.new(
+        secret.encode("utf-8"),
+        f"{ts}.{message}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return {
+        "X-PulsoPay-Timestamp": ts,
+        "X-PulsoPay-Signature": sig,
+    }
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent.parent
     _load_env_file(repo_root / "infra" / ".env")
@@ -78,31 +93,46 @@ def main() -> int:
 
     aws_api_url = os.environ.get("AWS_API_URL", DEFAULT_AWS_API_URL).strip().rstrip("/")
     pey_api_key = os.environ.get("PEY_API_KEY", "").strip()
+    wc_shared_secret = os.environ.get("WC_SHARED_SECRET", "").strip()
     demo_secret = os.environ.get("DEMO_SIMULATE_SECRET", "").strip()
     wc_callback_url = os.environ.get(
-        "WC_CALLBACK_URL", "https://example.com/wc-api/pey_codi_webhook"
+        "WC_CALLBACK_URL", "https://buildershop.softwaregambit.com/wc-api/pey_codi_webhook"
     ).strip()
     store_id = os.environ.get("E2E_STORE_ID", "e2e-test").strip()
 
     if not pey_api_key:
         print("ERROR: PEY_API_KEY is required in environment, infra/.env, or mcp-server/.env")
         return 1
+    if not wc_shared_secret:
+        print("ERROR: WC_SHARED_SECRET is required in environment or infra/.env")
+        return 1
 
     order_id = f"e2e-{int(time.time())}"
     print(f"[1/4] POST {aws_api_url}/charges (store_id={store_id}, order_id={order_id}, 10.00 MXN)")
-    status_code, charge_resp = _request_json(
-        "POST",
-        f"{aws_api_url}/charges",
-        payload={
-            "store_id": store_id,
-            "order_id": order_id,
-            "amount_cents": 1000,
-            "type": "qr",
-            "wc_callback_url": wc_callback_url,
-            "pey_api_key": pey_api_key,
-            "concept": f"E2E PulsoPay #{order_id}",
-        },
+    charge_payload = {
+        "store_id": store_id,
+        "order_id": order_id,
+        "amount_cents": 1000,
+        "type": "qr",
+        "wc_callback_url": wc_callback_url,
+        "pey_api_key": pey_api_key,
+        "concept": f"E2E PulsoPay #{order_id}",
+    }
+    raw_charge_body = json.dumps(charge_payload)
+    req_headers = {"Content-Type": "application/json", **_sign_hmac(raw_charge_body, wc_shared_secret)}
+    req = urllib.request.Request(
+        url=f"{aws_api_url}/charges",
+        data=raw_charge_body.encode("utf-8"),
+        method="POST",
+        headers={"Accept": "application/json", **req_headers},
     )
+    try:
+        with urllib.request.urlopen(req, timeout=20, context=_build_ssl_context()) as resp:
+            status_code = resp.getcode()
+            charge_resp = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        status_code = exc.code
+        charge_resp = json.loads(exc.read().decode("utf-8", errors="replace") or "{}")
     print(f" -> HTTP {status_code}: keys={sorted(list(charge_resp.keys()))}")
     if status_code != 201:
         print(" -> Response:", json.dumps(charge_resp, ensure_ascii=False))
@@ -139,6 +169,7 @@ def main() -> int:
     status_code, metrics_resp = _request_json(
         "GET",
         f"{aws_api_url}/metrics/savings?store_id={urllib.parse.quote(store_id)}",
+        headers=_sign_hmac(f"GET:/metrics/savings:{store_id}", wc_shared_secret),
     )
     print(f" -> HTTP {status_code}: {json.dumps(metrics_resp, ensure_ascii=False)}")
     if status_code != 200:

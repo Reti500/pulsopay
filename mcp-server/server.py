@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -34,16 +36,30 @@ def get_table() -> Any:
     return boto3.resource("dynamodb", region_name=AWS_REGION).Table(TABLE_NAME)
 
 
-def _post_json(url: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Send a JSON POST request and return parsed JSON response."""
+def _post_json(
+    url: str, payload: dict[str, Any], shared_secret: str = ""
+) -> dict[str, Any]:
+    """Send a JSON POST request (optionally HMAC-signed) and return parsed JSON."""
+    raw_body = json.dumps(payload, separators=(",", ":"))
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    if shared_secret:
+        timestamp = str(int(time.time()))
+        signature = hmac.new(
+            shared_secret.encode("utf-8"),
+            f"{timestamp}.{raw_body}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        headers["X-PulsoPay-Timestamp"] = timestamp
+        headers["X-PulsoPay-Signature"] = signature
+
     req = urllib.request.Request(
         url=url,
-        data=json.dumps(payload).encode("utf-8"),
+        data=raw_body.encode("utf-8"),
         method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -95,6 +111,7 @@ def create_codi_charge(
     pey_api_key = os.environ.get("PEY_API_KEY", "").strip()
     store_id = os.environ.get("DEFAULT_STORE_ID", "default-store").strip()
     wc_callback_url = os.environ.get("WC_CALLBACK_URL", "").strip()
+    wc_shared_secret = os.environ.get("WC_SHARED_SECRET", "").strip()
 
     if not aws_api_url:
         raise ValueError("AWS_API_URL environment variable is required")
@@ -102,6 +119,8 @@ def create_codi_charge(
         raise ValueError("PEY_API_KEY environment variable is required")
     if not wc_callback_url:
         raise ValueError("WC_CALLBACK_URL environment variable is required")
+    if not wc_shared_secret:
+        raise ValueError("WC_SHARED_SECRET environment variable is required")
 
     clean_order_id = str(order_id).strip()
     if not clean_order_id:
@@ -131,7 +150,7 @@ def create_codi_charge(
             raise ValueError("phone must be a 10-digit number when mode is 'push'")
         payload["phone"] = digits
 
-    return _post_json(f"{aws_api_url}/charges", payload)
+    return _post_json(f"{aws_api_url}/charges", payload, shared_secret=wc_shared_secret)
 
 
 @mcp.tool()

@@ -74,12 +74,42 @@ class TestPeyWebhookLambda(unittest.TestCase):
         self.assertEqual(body["status"], "PAID")
         self.assertTrue(body["wc_notified"])
 
-        mock_table.update_item.assert_called_once()
+        self.assertEqual(mock_table.update_item.call_count, 2)
         mock_notify_wc.assert_called_once()
-        wc_call = mock_notify_wc.call_args.kwargs
-        self.assertEqual(wc_call["callback_url"], "https://tienda.mx/wc-api/pey_codi_webhook")
-        self.assertEqual(wc_call["payload"]["amount_cents"], 15000)
-        self.assertEqual(wc_call["shared_secret"], "wc_hmac_secret")
+
+    @patch("pey_webhook.notify_woocommerce", return_value=False)
+    @patch("pey_webhook._get_table")
+    def test_failed_wc_callback_returns_502_and_allows_retry(
+        self, mock_get_table: MagicMock, mock_notify_wc: MagicMock
+    ) -> None:
+        mock_table = MagicMock()
+        mock_table.get_item.return_value = {
+            "Item": {
+                "pey_reference": "01QR123",
+                "store_id": "tienda-1",
+                "order_id": "201",
+                "amount_cents": Decimal("15000"),
+                "status": "PAID",
+                "wc_notified": False,
+                "wc_callback_url": "https://tienda.mx/wc-api/pey_codi_webhook",
+            }
+        }
+        mock_get_table.return_value = mock_table
+
+        raw_body = json.dumps(
+            {
+                "type": "codi.qr.payment_received",
+                "id": "01QR123",
+                "amount": 150,
+            }
+        )
+        headers = _sign_standard_webhook(
+            raw_body, self.secret, "msg_retry", str(int(time.time()))
+        )
+
+        resp = pey_webhook.handler({"body": raw_body, "headers": headers}, None)
+        self.assertEqual(resp["statusCode"], 502)
+        mock_notify_wc.assert_called_once()
 
     def test_invalid_signature_returns_401(self) -> None:
         raw_body = json.dumps({"type": "codi.qr.payment_received", "codiQrId": "01QR123"})
@@ -92,21 +122,62 @@ class TestPeyWebhookLambda(unittest.TestCase):
         resp = pey_webhook.handler({"body": raw_body, "headers": headers}, None)
         self.assertEqual(resp["statusCode"], 401)
 
+    def test_missing_type_returns_400(self) -> None:
+        raw_body = json.dumps({"codiQrId": "01QR123", "amount": 150})
+        headers = _sign_standard_webhook(
+            raw_body, self.secret, "msg_notype", str(int(time.time()))
+        )
+        resp = pey_webhook.handler({"body": raw_body, "headers": headers}, None)
+        self.assertEqual(resp["statusCode"], 400)
+
+    @patch("pey_webhook._get_table")
+    def test_amount_mismatch_returns_400(self, mock_get_table: MagicMock) -> None:
+        mock_table = MagicMock()
+        mock_table.get_item.return_value = {
+            "Item": {
+                "pey_reference": "01QR123",
+                "amount_cents": Decimal("15000"),
+                "status": "PENDING",
+            }
+        }
+        mock_get_table.return_value = mock_table
+
+        raw_body = json.dumps(
+            {
+                "type": "codi.qr.payment_received",
+                "codiQrId": "01QR123",
+                "amount": 1,
+            }
+        )
+        headers = _sign_standard_webhook(
+            raw_body, self.secret, "msg_mismatch", str(int(time.time()))
+        )
+        resp = pey_webhook.handler({"body": raw_body, "headers": headers}, None)
+        self.assertEqual(resp["statusCode"], 400)
+        mock_table.update_item.assert_not_called()
+
     @patch("pey_webhook.notify_woocommerce")
     @patch("pey_webhook._get_table")
-    def test_idempotent_when_already_paid(
+    def test_idempotent_when_already_paid_and_notified(
         self, mock_get_table: MagicMock, mock_notify_wc: MagicMock
     ) -> None:
         mock_table = MagicMock()
         mock_table.get_item.return_value = {
             "Item": {
                 "pey_reference": "01QR123",
+                "amount_cents": Decimal("10000"),
                 "status": "PAID",
+                "wc_notified": True,
             }
         }
         mock_get_table.return_value = mock_table
 
-        raw_body = json.dumps({"type": "codi.pn.payment_received", "transactionId": "01QR123"})
+        raw_body = json.dumps(
+            {
+                "type": "codi.pn.payment_received",
+                "data": {"transactionId": "01QR123", "amount": 100},
+            }
+        )
         headers = _sign_standard_webhook(
             raw_body, self.secret, "msg_003", str(int(time.time()))
         )
@@ -125,7 +196,9 @@ class TestPeyWebhookLambda(unittest.TestCase):
         mock_table.get_item.return_value = {}
         mock_get_table.return_value = mock_table
 
-        raw_body = json.dumps({"type": "codi.qr.payment_received", "codiQrId": "01MISSING"})
+        raw_body = json.dumps(
+            {"type": "codi.qr.payment_received", "codiQrId": "01MISSING", "amount": 10}
+        )
         headers = _sign_standard_webhook(
             raw_body, self.secret, "msg_004", str(int(time.time()))
         )

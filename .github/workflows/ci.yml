@@ -25,6 +25,11 @@ jobs:
       - name: Run Lambda unit tests
         run: python -m unittest discover -s infra/tests -v
 
+      - name: Validate CDK synthesis
+        run: |
+          pip install -q -r infra/requirements.txt
+          (cd infra && python app.py)
+
   php-plugin:
     name: PHP Plugin Syntax Check
     runs-on: ubuntu-latest

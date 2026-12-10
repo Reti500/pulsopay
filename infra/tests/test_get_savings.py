@@ -1,6 +1,9 @@
+import hashlib
+import hmac
 import json
 import os
 import sys
+import time
 import unittest
 from decimal import Decimal
 from pathlib import Path
@@ -13,13 +16,35 @@ if str(LAMBDAS_DIR) not in sys.path:
 import get_savings  # noqa: E402
 
 
+def _signed_savings_headers(store_id: str, secret: str) -> dict[str, str]:
+    ts = str(int(time.time()))
+    message = f"GET:/metrics/savings:{store_id}"
+    sig = hmac.new(
+        secret.encode("utf-8"),
+        f"{ts}.{message}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return {
+        "X-PulsoPay-Timestamp": ts,
+        "X-PulsoPay-Signature": sig,
+    }
+
+
 class TestGetSavingsLambda(unittest.TestCase):
     def setUp(self) -> None:
+        self.secret = "wc_shared_secret_test"
         os.environ["TABLE_NAME"] = "PeyCodiTransactions"
+        os.environ["WC_SHARED_SECRET"] = self.secret
 
     def test_missing_store_id_returns_400(self) -> None:
         resp = get_savings.handler({"queryStringParameters": {}}, None)
         self.assertEqual(resp["statusCode"], 400)
+
+    def test_missing_hmac_returns_401(self) -> None:
+        resp = get_savings.handler(
+            {"queryStringParameters": {"store_id": "tienda-1"}, "headers": {}}, None
+        )
+        self.assertEqual(resp["statusCode"], 401)
 
     @patch("get_savings._get_table")
     def test_aggregates_paid_transactions_across_pages(self, mock_get_table: MagicMock) -> None:
@@ -41,7 +66,13 @@ class TestGetSavingsLambda(unittest.TestCase):
         ]
         mock_get_table.return_value = mock_table
 
-        resp = get_savings.handler({"queryStringParameters": {"store_id": "tienda-1"}}, None)
+        resp = get_savings.handler(
+            {
+                "queryStringParameters": {"store_id": "tienda-1"},
+                "headers": _signed_savings_headers("tienda-1", self.secret),
+            },
+            None,
+        )
         self.assertEqual(resp["statusCode"], 200)
 
         body = json.loads(resp["body"])
@@ -61,7 +92,13 @@ class TestGetSavingsLambda(unittest.TestCase):
         mock_table.query.return_value = {"Items": []}
         mock_get_table.return_value = mock_table
 
-        resp = get_savings.handler({"queryStringParameters": {"store_id": "nueva"}}, None)
+        resp = get_savings.handler(
+            {
+                "queryStringParameters": {"store_id": "nueva"},
+                "headers": _signed_savings_headers("nueva", self.secret),
+            },
+            None,
+        )
         self.assertEqual(resp["statusCode"], 200)
         body = json.loads(resp["body"])
         self.assertEqual(body["paid_transactions_count"], 0)
