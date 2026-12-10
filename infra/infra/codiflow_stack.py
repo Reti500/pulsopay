@@ -82,7 +82,12 @@ class CoDiFlowStack(Stack):
         check_status_fn = create_lambda("CheckStatusFn", "check_status.handler")
         get_savings_fn = create_lambda("GetSavingsFn", "get_savings.handler")
         simulate_webhook_fn = create_lambda(
-            "SimulateWebhookFn", "stub_handler.handler", "POST /dev/simulate-webhook"
+            "SimulateWebhookFn",
+            "simulate_webhook.handler",
+            extra_env={
+                "DEMO_SIMULATE_SECRET": os.getenv("DEMO_SIMULATE_SECRET", ""),
+                "WC_SHARED_SECRET": os.getenv("WC_SHARED_SECRET", ""),
+            },
         )
 
         http_api = apigwv2.HttpApi(
