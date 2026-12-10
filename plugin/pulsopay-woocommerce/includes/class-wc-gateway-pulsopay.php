@@ -98,6 +98,15 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 			'woocommerce_update_options_payment_gateways_' . $this->id,
 			array( $this, 'process_admin_options' )
 		);
+		add_action(
+			'woocommerce_receipt_' . $this->id,
+			array( $this, 'render_receipt_page' )
+		);
+		add_action( 'wp_ajax_pulsopay_reissue_charge', array( $this, 'ajax_reissue_charge' ) );
+		add_action( 'wp_ajax_nopriv_pulsopay_reissue_charge', array( $this, 'ajax_reissue_charge' ) );
+		add_action( 'wp_ajax_pulsopay_simulate_payment', array( $this, 'ajax_simulate_payment' ) );
+		add_action( 'wp_ajax_nopriv_pulsopay_simulate_payment', array( $this, 'ajax_simulate_payment' ) );
+		add_action( 'woocommerce_api_pey_codi_webhook', array( $this, 'handle_aws_webhook' ) );
 	}
 
 	/**
@@ -311,5 +320,454 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Request a new CoDi charge from the AWS backend and persist order metadata.
+	 *
+	 * @param WC_Order $order WooCommerce order instance.
+	 * @param string   $mode  Charge mode ('qr' or 'push').
+	 * @param string   $phone 10-digit phone number when mode is 'push'.
+	 * @return array|WP_Error Decoded charge payload or WP_Error on failure.
+	 */
+	public function create_aws_charge( WC_Order $order, string $mode, string $phone = '' ) {
+		// Read order total strictly from server-side PHP order object, never from frontend input.
+		$amount_cents = (int) round( (float) $order->get_total() * 100 );
+		if ( $amount_cents <= 0 ) {
+			return new WP_Error( 'pulsopay_invalid_amount', __( 'El monto de la orden debe ser mayor a cero.', 'pulsopay-woocommerce' ) );
+		}
+
+		$callback_url = WC()->api_request_url( 'pey_codi_webhook' );
+		$payload      = array(
+			'store_id'        => $this->store_id ?: $this->get_default_store_id(),
+			'order_id'        => (string) $order->get_id(),
+			'amount_cents'    => $amount_cents,
+			'type'            => $mode,
+			'wc_callback_url' => $callback_url,
+			'pey_api_key'     => $this->pey_api_key,
+			'concept'         => sprintf( 'Pedido #%s', $order->get_order_number() ),
+		);
+
+		if ( 'push' === $mode && '' !== $phone ) {
+			$payload['phone'] = $phone;
+		}
+
+		$response = wp_remote_post(
+			$this->aws_api_url . '/charges',
+			array(
+				'timeout' => 15,
+				'headers' => array(
+					'Content-Type' => 'application/json',
+					'Accept'       => 'application/json',
+				),
+				'body'    => wp_json_encode( $payload ),
+			)
+		);
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$status_code = (int) wp_remote_retrieve_response_code( $response );
+		$raw_body    = wp_remote_retrieve_body( $response );
+		$data        = json_decode( $raw_body, true );
+
+		if ( $status_code < 200 || $status_code >= 300 || ! is_array( $data ) || empty( $data['pey_reference'] ) ) {
+			$err_msg = is_array( $data ) && ! empty( $data['error'] )
+				? sanitize_text_field( (string) $data['error'] )
+				: __( 'No fue posible generar el cobro CoDi® en este momento.', 'pulsopay-woocommerce' );
+			return new WP_Error( 'pulsopay_api_error', $err_msg );
+		}
+
+		$pey_reference = sanitize_text_field( (string) $data['pey_reference'] );
+		$qr_data       = ! empty( $data['qr_data'] ) ? (string) $data['qr_data'] : '';
+		$deep_link     = ! empty( $data['deep_link'] ) ? esc_url_raw( (string) $data['deep_link'] ) : '';
+		$expires_at    = isset( $data['expires_at'] ) ? absint( $data['expires_at'] ) : ( time() + 600 );
+
+		$order->update_meta_data( '_pulsopay_pey_reference', $pey_reference );
+		$order->update_meta_data( '_pulsopay_charge_type', $mode );
+		$order->update_meta_data( '_pulsopay_qr_data', $qr_data );
+		$order->update_meta_data( '_pulsopay_deep_link', $deep_link );
+		$order->update_meta_data( '_pulsopay_expires_at', $expires_at );
+		if ( 'push' === $mode && '' !== $phone ) {
+			$order->update_meta_data( '_pulsopay_phone', $phone );
+		}
+
+		$order->add_order_note(
+			sprintf(
+				/* translators: 1: charge type, 2: PEY reference */
+				__( 'Cobro CoDi® (%1$s) generado vía PEY. Referencia: %2$s', 'pulsopay-woocommerce' ),
+				strtoupper( $mode ),
+				$pey_reference
+			)
+		);
+		$order->save();
+
+		return $data;
+	}
+
+	/**
+	 * Process the WooCommerce payment and redirect to the CoDi order-pay screen.
+	 *
+	 * @param int $order_id Order ID.
+	 * @return array
+	 */
+	public function process_payment( $order_id ): array {
+		$order = wc_get_order( $order_id );
+		if ( ! $order ) {
+			wc_add_notice( __( 'No se encontró la orden solicitada.', 'pulsopay-woocommerce' ), 'error' );
+			return array( 'result' => 'failure' );
+		}
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- WooCommerce checkout verifies its own nonce before process_payment().
+		$mode = isset( $_POST['pulsopay_mode'] ) ? sanitize_text_field( wp_unslash( $_POST['pulsopay_mode'] ) ) : '';
+		if ( ! in_array( $mode, array( 'qr', 'push' ), true ) ) {
+			$mode = $this->enable_qr ? 'qr' : 'push';
+		}
+
+		$phone = '';
+		if ( 'push' === $mode ) {
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing
+			$raw_phone = isset( $_POST['pulsopay_phone'] ) ? sanitize_text_field( wp_unslash( $_POST['pulsopay_phone'] ) ) : '';
+			$phone     = (string) preg_replace( '/\D+/', '', $raw_phone );
+		}
+
+		$charge = $this->create_aws_charge( $order, $mode, $phone );
+		if ( is_wp_error( $charge ) ) {
+			wc_add_notice( $charge->get_error_message(), 'error' );
+			return array( 'result' => 'failure' );
+		}
+
+		if ( function_exists( 'WC' ) && WC()->cart ) {
+			WC()->cart->empty_cart();
+		}
+
+		return array(
+			'result'   => 'success',
+			'redirect' => $order->get_checkout_payment_url( true ),
+		);
+	}
+
+	/**
+	 * Render the CoDi QR / Push receipt page with 10-minute timer and polling.
+	 *
+	 * @param int $order_id WooCommerce order ID.
+	 */
+	public function render_receipt_page( $order_id ) {
+		$order = wc_get_order( $order_id );
+		if ( ! $order ) {
+			return;
+		}
+
+		if ( $order->is_paid() ) {
+			printf(
+				'<div class="pulsopay-receipt-card"><p>%s</p></div>',
+				esc_html__( 'Esta orden ya fue pagada.', 'pulsopay-woocommerce' )
+			);
+			return;
+		}
+
+		$pey_reference = (string) $order->get_meta( '_pulsopay_pey_reference' );
+		$charge_type   = (string) $order->get_meta( '_pulsopay_charge_type' );
+		$qr_data       = (string) $order->get_meta( '_pulsopay_qr_data' );
+		$deep_link     = (string) $order->get_meta( '_pulsopay_deep_link' );
+		$expires_at    = (int) $order->get_meta( '_pulsopay_expires_at' );
+
+		if ( '' === $pey_reference ) {
+			$charge = $this->create_aws_charge( $order, $this->enable_qr ? 'qr' : 'push' );
+			if ( is_wp_error( $charge ) ) {
+				printf(
+					'<div class="woocommerce-error">%s</div>',
+					esc_html( $charge->get_error_message() )
+				);
+				return;
+			}
+			$pey_reference = (string) $order->get_meta( '_pulsopay_pey_reference' );
+			$charge_type   = (string) $order->get_meta( '_pulsopay_charge_type' );
+			$qr_data       = (string) $order->get_meta( '_pulsopay_qr_data' );
+			$deep_link     = (string) $order->get_meta( '_pulsopay_deep_link' );
+			$expires_at    = (int) $order->get_meta( '_pulsopay_expires_at' );
+		}
+
+		wp_enqueue_style(
+			'pulsopay-checkout',
+			PULSOPAY_PLUGIN_URL . 'assets/css/pulsopay-checkout.css',
+			array(),
+			PULSOPAY_VERSION
+		);
+		wp_enqueue_script(
+			'pulsopay-codi-polling',
+			PULSOPAY_PLUGIN_URL . 'assets/js/codi-polling.js',
+			array(),
+			PULSOPAY_VERSION,
+			true
+		);
+		wp_localize_script(
+			'pulsopay-codi-polling',
+			'pulsoPayConfig',
+			array(
+				'reference'      => $pey_reference,
+				'statusEndpoint' => $this->aws_api_url . '/charges/' . rawurlencode( $pey_reference ),
+				'expiresAt'      => $expires_at,
+				'thankYouUrl'    => $this->get_return_url( $order ),
+				'ajaxUrl'        => admin_url( 'admin-ajax.php' ),
+				'nonce'          => wp_create_nonce( 'pulsopay_receipt_action' ),
+				'orderId'        => $order->get_id(),
+				'orderKey'       => $order->get_order_key(),
+				'demoMode'       => $this->demo_mode && ! empty( $this->demo_secret ),
+			)
+		);
+		?>
+		<div class="pulsopay-receipt-card">
+			<div class="pulsopay-receipt-header">
+				<h3 class="pulsopay-receipt-title"><?php esc_html_e( 'Paga con CoDi® vía PEY', 'pulsopay-woocommerce' ); ?></h3>
+				<span id="pulsopay-status-badge" class="pulsopay-badge pulsopay-badge--pending">PENDING</span>
+			</div>
+
+			<div class="pulsopay-amount">
+				<?php echo wp_kses_post( $order->get_formatted_order_total() ); ?>
+			</div>
+			<div class="pulsopay-reference">
+				<?php
+				printf(
+					/* translators: %s: PEY reference ID */
+					esc_html__( 'Referencia: %s', 'pulsopay-woocommerce' ),
+					esc_html( $pey_reference )
+				);
+				?>
+			</div>
+
+			<?php if ( 'push' === $charge_type ) : ?>
+				<div class="pulsopay-qr-box">
+					<p><?php esc_html_e( 'Enviamos una notificación Push CoDi® a tu celular. Abre la app de tu banco y autoriza el pago.', 'pulsopay-woocommerce' ); ?></p>
+				</div>
+			<?php elseif ( '' !== $qr_data ) : ?>
+				<div class="pulsopay-qr-box">
+					<?php if ( 0 === strpos( $qr_data, 'data:image/' ) || 0 === strpos( $qr_data, 'https://' ) || 0 === strpos( $qr_data, 'http://' ) ) : ?>
+						<img src="<?php echo esc_attr( $qr_data ); ?>" alt="<?php esc_attr_e( 'Código QR CoDi®', 'pulsopay-woocommerce' ); ?>" />
+					<?php else : ?>
+						<code class="pulsopay-qr-raw"><?php echo esc_html( $qr_data ); ?></code>
+					<?php endif; ?>
+				</div>
+			<?php endif; ?>
+
+			<div class="pulsopay-timer-box">
+				<?php esc_html_e( 'Tiempo restante para pagar:', 'pulsopay-woocommerce' ); ?>
+				<span id="pulsopay-countdown" class="pulsopay-timer-value">10:00</span>
+			</div>
+
+			<div class="pulsopay-actions">
+				<?php if ( '' !== $deep_link ) : ?>
+					<a class="pulsopay-btn pulsopay-btn--primary" href="<?php echo esc_url( $deep_link ); ?>">
+						<?php esc_html_e( 'Abrir app bancaria (CoDi®)', 'pulsopay-woocommerce' ); ?>
+					</a>
+				<?php endif; ?>
+
+				<div id="pulsopay-reissue-wrap" style="display:none;">
+					<button type="button" id="pulsopay-reissue-btn" class="pulsopay-btn pulsopay-btn--secondary">
+						<?php esc_html_e( 'Generar nuevo cobro CoDi', 'pulsopay-woocommerce' ); ?>
+					</button>
+				</div>
+
+				<?php if ( $this->demo_mode && ! empty( $this->demo_secret ) ) : ?>
+					<button type="button" id="pulsopay-demo-btn" class="pulsopay-btn pulsopay-btn--demo">
+						<?php esc_html_e( 'Simular Pago CoDi (Demo Jueces)', 'pulsopay-woocommerce' ); ?>
+					</button>
+				<?php endif; ?>
+			</div>
+
+			<p id="pulsopay-status-message" class="pulsopay-status-message">
+				<?php esc_html_e( 'Esperando confirmación de tu banco...', 'pulsopay-woocommerce' ); ?>
+			</p>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Validate nonce and order ownership for receipt AJAX actions.
+	 *
+	 * @return WC_Order|null
+	 */
+	protected function get_verified_ajax_order(): ?WC_Order {
+		check_ajax_referer( 'pulsopay_receipt_action', 'nonce' );
+
+		$order_id  = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
+		$order_key = isset( $_POST['order_key'] ) ? sanitize_text_field( wp_unslash( $_POST['order_key'] ) ) : '';
+		$order     = $order_id ? wc_get_order( $order_id ) : false;
+
+		if ( ! $order || ! hash_equals( $order->get_order_key(), $order_key ) ) {
+			wp_send_json_error( array( 'message' => __( 'Orden inválida o no autorizada.', 'pulsopay-woocommerce' ) ), 403 );
+			return null;
+		}
+
+		return $order;
+	}
+
+	/**
+	 * AJAX handler to regenerate an expired CoDi charge.
+	 */
+	public function ajax_reissue_charge() {
+		$order = $this->get_verified_ajax_order();
+		if ( ! $order ) {
+			return;
+		}
+
+		if ( $order->is_paid() ) {
+			wp_send_json_success( array( 'status' => 'PAID' ) );
+			return;
+		}
+
+		$mode  = (string) $order->get_meta( '_pulsopay_charge_type' );
+		$mode  = in_array( $mode, array( 'qr', 'push' ), true ) ? $mode : ( $this->enable_qr ? 'qr' : 'push' );
+		$phone = (string) $order->get_meta( '_pulsopay_phone' );
+
+		$charge = $this->create_aws_charge( $order, $mode, $phone );
+		if ( is_wp_error( $charge ) ) {
+			wp_send_json_error( array( 'message' => $charge->get_error_message() ), 502 );
+			return;
+		}
+
+		wp_send_json_success( array( 'pey_reference' => $charge['pey_reference'] ?? '' ) );
+	}
+
+	/**
+	 * AJAX handler to trigger POST /dev/simulate-webhook when demo_mode is active.
+	 */
+	public function ajax_simulate_payment() {
+		$order = $this->get_verified_ajax_order();
+		if ( ! $order ) {
+			return;
+		}
+
+		if ( ! $this->demo_mode || empty( $this->demo_secret ) ) {
+			wp_send_json_error( array( 'message' => __( 'El modo demo no está habilitado.', 'pulsopay-woocommerce' ) ), 403 );
+			return;
+		}
+
+		$pey_reference = (string) $order->get_meta( '_pulsopay_pey_reference' );
+		if ( '' === $pey_reference ) {
+			wp_send_json_error( array( 'message' => __( 'No hay referencia CoDi® activa.', 'pulsopay-woocommerce' ) ), 400 );
+			return;
+		}
+
+		$response = wp_remote_post(
+			$this->aws_api_url . '/dev/simulate-webhook',
+			array(
+				'timeout' => 15,
+				'headers' => array(
+					'Content-Type'  => 'application/json',
+					'X-Demo-Secret' => $this->demo_secret,
+				),
+				'body'    => wp_json_encode(
+					array(
+						'pey_reference' => $pey_reference,
+					)
+				),
+			)
+		);
+
+		if ( is_wp_error( $response ) ) {
+			wp_send_json_error( array( 'message' => $response->get_error_message() ), 502 );
+			return;
+		}
+
+		$status_code = (int) wp_remote_retrieve_response_code( $response );
+		if ( $status_code < 200 || $status_code >= 300 ) {
+			wp_send_json_error( array( 'message' => __( 'Error al simular el pago en AWS.', 'pulsopay-woocommerce' ) ), $status_code );
+			return;
+		}
+
+		wp_send_json_success( array( 'simulated' => true ) );
+	}
+
+	/**
+	 * Handle signed payment confirmation callbacks from AWS Lambda (woocommerce_api_pey_codi_webhook).
+	 */
+	public function handle_aws_webhook() {
+		if ( '' === $this->shared_secret ) {
+			wp_send_json( array( 'error' => 'Shared secret not configured' ), 500 );
+			return;
+		}
+
+		$raw_body = (string) file_get_contents( 'php://input' );
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		$timestamp = isset( $_SERVER['HTTP_X_PULSOPAY_TIMESTAMP'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_PULSOPAY_TIMESTAMP'] ) ) : '';
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		$signature = isset( $_SERVER['HTTP_X_PULSOPAY_SIGNATURE'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_PULSOPAY_SIGNATURE'] ) ) : '';
+
+		if ( '' === $raw_body || '' === $timestamp || '' === $signature || ! ctype_digit( $timestamp ) ) {
+			wp_send_json( array( 'error' => 'Missing or invalid signature headers' ), 401 );
+			return;
+		}
+
+		if ( abs( time() - (int) $timestamp ) > 300 ) {
+			wp_send_json( array( 'error' => 'Webhook timestamp outside tolerance window' ), 401 );
+			return;
+		}
+
+		$expected_signature = hash_hmac( 'sha256', $timestamp . '.' . $raw_body, $this->shared_secret );
+		if ( ! hash_equals( $expected_signature, strtolower( $signature ) ) ) {
+			wp_send_json( array( 'error' => 'Invalid HMAC signature' ), 401 );
+			return;
+		}
+
+		$data = json_decode( $raw_body, true );
+		if ( ! is_array( $data ) || empty( $data['order_id'] ) ) {
+			wp_send_json( array( 'error' => 'Invalid JSON payload' ), 400 );
+			return;
+		}
+
+		$order = wc_get_order( absint( $data['order_id'] ) );
+		if ( ! $order ) {
+			wp_send_json( array( 'error' => 'Order not found' ), 404 );
+			return;
+		}
+
+		if ( $order->is_paid() ) {
+			wp_send_json(
+				array(
+					'status'     => 'already_paid',
+					'order_id'   => $order->get_id(),
+					'idempotent' => true,
+				),
+				200
+			);
+			return;
+		}
+
+		$status        = isset( $data['status'] ) ? sanitize_text_field( (string) $data['status'] ) : '';
+		$pey_reference = isset( $data['pey_reference'] ) ? sanitize_text_field( (string) $data['pey_reference'] ) : '';
+
+		if ( 'PAID' !== $status ) {
+			wp_send_json( array( 'status' => 'ignored' ), 200 );
+			return;
+		}
+
+		if ( isset( $data['amount_cents'] ) ) {
+			$expected_cents = (int) round( (float) $order->get_total() * 100 );
+			if ( absint( $data['amount_cents'] ) !== $expected_cents ) {
+				wp_send_json( array( 'error' => 'Order amount mismatch' ), 400 );
+				return;
+			}
+		}
+
+		$order->payment_complete( $pey_reference );
+		$order->add_order_note(
+			sprintf(
+				/* translators: %s: PEY reference ID */
+				__( 'Pago CoDi® confirmado vía PEY (webhook AWS). Referencia: %s', 'pulsopay-woocommerce' ),
+				$pey_reference
+			)
+		);
+		$order->save();
+
+		wp_send_json(
+			array(
+				'status'        => 'PAID',
+				'order_id'      => $order->get_id(),
+				'pey_reference' => $pey_reference,
+			),
+			200
+		);
 	}
 }
