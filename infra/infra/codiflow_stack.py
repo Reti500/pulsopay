@@ -46,28 +46,36 @@ class CoDiFlowStack(Stack):
 
         lambdas_dir = str(Path(__file__).resolve().parent.parent / "lambdas")
 
-        def create_stub_lambda(fn_id: str, route_name: str) -> _lambda.Function:
+        def create_lambda(
+            fn_id: str, handler: str, route_name: str | None = None
+        ) -> _lambda.Function:
+            env = {"TABLE_NAME": transactions_table.table_name}
+            if route_name:
+                env["ROUTE_NAME"] = route_name
             fn = _lambda.Function(
                 self,
                 fn_id,
                 runtime=_lambda.Runtime.PYTHON_3_11,
-                handler="stub_handler.handler",
+                handler=handler,
                 code=_lambda.Code.from_asset(lambdas_dir),
-                timeout=Duration.seconds(10),
-                environment={
-                    "TABLE_NAME": transactions_table.table_name,
-                    "ROUTE_NAME": route_name,
-                },
+                timeout=Duration.seconds(15),
+                environment=env,
             )
             transactions_table.grant_read_write_data(fn)
             return fn
 
-        create_charge_fn = create_stub_lambda("CreateChargeFn", "POST /charges")
-        pey_webhook_fn = create_stub_lambda("PeyWebhookFn", "POST /webhooks/pey")
-        check_status_fn = create_stub_lambda("CheckStatusFn", "GET /charges/{reference}")
-        get_savings_fn = create_stub_lambda("GetSavingsFn", "GET /metrics/savings")
-        simulate_webhook_fn = create_stub_lambda(
-            "SimulateWebhookFn", "POST /dev/simulate-webhook"
+        create_charge_fn = create_lambda("CreateChargeFn", "create_charge.handler")
+        pey_webhook_fn = create_lambda(
+            "PeyWebhookFn", "stub_handler.handler", "POST /webhooks/pey"
+        )
+        check_status_fn = create_lambda(
+            "CheckStatusFn", "stub_handler.handler", "GET /charges/{reference}"
+        )
+        get_savings_fn = create_lambda(
+            "GetSavingsFn", "stub_handler.handler", "GET /metrics/savings"
+        )
+        simulate_webhook_fn = create_lambda(
+            "SimulateWebhookFn", "stub_handler.handler", "POST /dev/simulate-webhook"
         )
 
         http_api = apigwv2.HttpApi(
