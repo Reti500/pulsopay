@@ -79,9 +79,7 @@ class CoDiFlowStack(Stack):
                 "WC_SHARED_SECRET": os.getenv("WC_SHARED_SECRET", ""),
             },
         )
-        check_status_fn = create_lambda(
-            "CheckStatusFn", "stub_handler.handler", "GET /charges/{reference}"
-        )
+        check_status_fn = create_lambda("CheckStatusFn", "check_status.handler")
         get_savings_fn = create_lambda(
             "GetSavingsFn", "stub_handler.handler", "GET /metrics/savings"
         )
