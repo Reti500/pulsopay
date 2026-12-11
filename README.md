@@ -34,13 +34,13 @@ PulsoPay está construido sobre infraestructura 100% serverless (pago por uso, s
 | **Persistencia** | **Amazon DynamoDB (On-Demand)** | Tabla `PeyCodiTransactions` (`pey_reference` como PK e índice `OrderIdIndex` por `store_id` + `order_id`) con idempotencia estricta. |
 | **Frontend / CMS** | **WordPress (PHP 8.x + Vanilla JS)** | Plugin universal (`[pulsopay]`), pasarela WooCommerce (`WC_Payment_Gateway` + Blocks), QR dinámico (`qrcodejs`) y Widget de Ahorro. |
 | **Red de Pagos** | **API de PEY (`api.pey.mx`) + CoDi®** | Generación de QR CoDi® y notificaciones Push a 10 dígitos conectadas a Banxico / SPEI. |
-| **Capa Agéntica** | **Python MCP (`FastMCP` + `boto3`)** | Operación conversacional directa sobre DynamoDB y AWS desde asistentes de IA. |
+| **Capa Agéntica** | **Python MCP (`MCPServer` / `FastMCP`)** | Operación conversacional conectada vía HTTPS firmado con HMAC al API Gateway (sin credenciales IAM). |
 
 ---
 
-## Implementación Rápida (Plug & Play)
+## Implementación Rápida (Single-Tenant Self-Hosted)
 
-Si quieres probar PulsoPay en cuestión de minutos usando la infraestructura ya desplegada:
+Cada comercio despliega su propia instancia aislada de AWS CDK (ver sección siguiente) y conecta su WordPress en minutos:
 
 1. Descarga el plugin desde la pestaña **[GitHub Releases](https://github.com/Reti500/pulsopay/releases)**:
    - `pulsopay-wp-X.Y.Z.zip` para cualquier WordPress (vía shortcode).
@@ -48,8 +48,9 @@ Si quieres probar PulsoPay en cuestión de minutos usando la infraestructura ya 
 2. En tu WordPress ve a **Plugins → Añadir nuevo → Subir plugin**, instala el `.zip` y actívalo.
 3. Configura tus credenciales en **Ajustes → PulsoPay** (o **WooCommerce → Ajustes → Pagos → PulsoPay**):
    - **`PEY API Key`**: tu llave de [pey.mx](https://pey.mx) (donde ya tienes registrada tu CLABE receptora).
-   - **`URL del API Gateway (AWS)`**: endpoint base de tu API (sin `/charges` ni `/webhooks/pey`).
-   - Opcional: activa **Modo Demo** para probar el flujo completo sin mover dinero real.
+   - **`URL del API Gateway (AWS)`**: endpoint base `ApiBaseUrl` generado por tu stack de CDK (sin `/charges` ni `/webhooks/pey`).
+   - **`Secreto Compartido HMAC (WC_SHARED_SECRET)`**: exactamente el mismo secreto configurado en tu stack AWS para firmar peticiones y validar callbacks.
+   - Opcional: activa **Modo Demo** (con `DEMO_SIMULATE_SECRET`) para pruebas sin mover dinero real.
 4. En cualquier página de WordPress agrega:
    ```text
    [pulsopay amount="150" concept="Consulta o Servicio" button_text="Pagar con CoDi®"]
@@ -82,19 +83,30 @@ PulsoPay está publicado bajo **licencia MIT**. Cualquier empresa o desarrollado
 
 ## Servidor MCP (Model Context Protocol) y Casos de Uso
 
-PulsoPay incluye un servidor MCP nativo en Python (`/mcp-server`) conectado a DynamoDB y al backend de AWS para que cualquier agente de IA (**Claude Desktop**, **Cursor**, **Gemini CLI / Antigravity**) opere cobros y finanzas con lenguaje natural.
+PulsoPay incluye un servidor MCP nativo en Python (`/mcp-server`) que se comunica exclusivamente con tu **AWS API Gateway firmado con HMAC-SHA256** (sin requerir `boto3` ni credenciales IAM locales) para que cualquier agente de IA (**Claude Desktop**, **Cursor**, **Gemini CLI / Antigravity**) opere cobros y finanzas con lenguaje natural.
 
 ### Herramientas disponibles
-- `create_codi_charge(order_id, amount_mxn, mode, phone=None)` — Genera un cobro QR o Push CoDi®.
+- `create_codi_charge(order_id, amount_mxn, mode="qr", phone=None)` — Genera un cobro QR o Push CoDi®.
 - `check_codi_status(pey_reference)` — Consulta el estado en tiempo real (`PENDING`, `PAID`, `EXPIRED`).
-- `get_codi_savings_report(store_id)` — Calcula volumen cobrado y ahorro estimado frente al 3.5% tradicional.
-- `reissue_expired_charge(order_id)` — Regenera automáticamente un cobro cuya ventana de 10 minutos venció.
+- `get_codi_savings_report(store_id="")` — Calcula volumen cobrado y ahorro estimado frente al 3.5% tradicional.
+- `reissue_expired_charge(order_id, amount_mxn, mode="qr", phone=None, previous_pey_reference=None)` — Verifica que el cobro anterior no esté pagado ni vigente y regenera un cobro QR o Push.
 
 ### Casos de uso prácticos
 - **Cierre de ventas por chat / WhatsApp:** *"Genera un cobro CoDi Push por \$450 MXN al 5512345678 para el pedido 842"* → el agente emite el cobro y entrega la referencia al instante.
-- **Soporte a clientes sin entrar al panel:** *"El cliente de la orden 842 dice que expiró su QR, reemítelo"* → verifica que no esté pagado y genera un QR nuevo.
-- **Inteligencia financiera instantánea:** *"¿Cuánto llevamos cobrado con CoDi este mes y cuánto nos hemos ahorrado en comisiones?"* → consulta `OrderIdIndex` en milisegundos y entrega el ahorro neto en MXN.
-- **Verificación operativa:** *"Revisa si la referencia 356d21fbf6 ya se liquidó"* → confirma el estado real directo en DynamoDB.
+- **Soporte a clientes sin entrar al panel:** *"El cliente de la orden 842 dice que expiró su QR, reemítelo"* → verifica que no esté pagado y genera un cobro nuevo.
+- **Inteligencia financiera instantánea:** *"¿Cuánto llevamos cobrado con CoDi este mes y cuánto nos hemos ahorrado en comisiones?"* → consulta el ahorro neto en MXN en segundos.
+- **Verificación operativa:** *"Revisa si la referencia 356d21fbf6 ya se liquidó"* → confirma el estado real en AWS.
+
+### Demo rápida del Servidor MCP
+```bash
+# Instalar SDK MCP y ejecutar cliente de prueba en vivo por stdio
+python3 -m venv mcp-server/.venv
+mcp-server/.venv/bin/pip install -r mcp-server/requirements.txt
+mcp-server/.venv/bin/python mcp-server/demo_mcp.py
+
+# O abrir el Inspector visual oficial en tu navegador:
+npx @modelcontextprotocol/inspector mcp-server/.venv/bin/python mcp-server/server.py
+```
 
 > Plantillas listas para conectar en [`mcp-server/claude_desktop_config.example.json`](./mcp-server/claude_desktop_config.example.json) y [`mcp-server/gemini_settings.example.json`](./mcp-server/gemini_settings.example.json).
 
@@ -112,7 +124,7 @@ flowchart TB
         API_Container["Contenedor: AWS API Gateway\n(HTTP API + CORS)\nEnrutamiento HTTPS de baja latencia"]
         Lambda_Container["Contenedor: AWS Lambda Functions\n(Python 3.11+)\ncreate_charge, pey_webhook, check_status,\nget_savings y simulate_webhook"]
         DB_Container[("Contenedor: Amazon DynamoDB\n(On-Demand)\nTabla PeyCodiTransactions\nPK: pey_reference | GSI: OrderIdIndex")]
-        MCP_Container["Contenedor: Servidor MCP\n(Python FastMCP + boto3)\n4 tools para agentes IA"]
+        MCP_Container["Contenedor: Servidor MCP\n(Python MCP SDK + HMAC)\n4 tools para agentes IA"]
     end
 
     AIClient["Sistema Externo: Cliente IA\n(Claude Desktop / Cursor / Gemini)"]
@@ -133,6 +145,5 @@ flowchart TB
     Merchant -->|"Consulta widget en WP Admin"| WP_Container
     Merchant -->|"Lenguaje natural"| AIClient
     AIClient -->|"MCP stdio / JSON-RPC"| MCP_Container
-    MCP_Container -->|"Consultas y reportes directos (boto3)"| DB_Container
-    MCP_Container -->|"Emision / Reemision de cobros (HTTPS)"| API_Container
+    MCP_Container -->|"Cobros, estado y metricas (HTTPS + HMAC-SHA256)"| API_Container
 ```

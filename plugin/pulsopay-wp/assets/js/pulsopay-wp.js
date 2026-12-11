@@ -74,7 +74,7 @@
 		function handleExpired() {
 			stopTimers();
 			if (countdownEl) countdownEl.textContent = '00:00';
-			setBadge('EXPIRED', 'expired');
+			setBadge('EXPIRADO', 'expired');
 			setMessage('El cobro CoDi® expiró después de 10 minutos.');
 			if (reissueBtn) reissueBtn.style.display = 'inline-block';
 			if (demoBtn) demoBtn.disabled = true;
@@ -82,7 +82,7 @@
 
 		function handlePaid() {
 			stopTimers();
-			setBadge('PAID', 'paid');
+			setBadge('PAGADO', 'paid');
 			setMessage('¡Pago CoDi® confirmado! Muchas gracias.');
 			if (reissueBtn) reissueBtn.style.display = 'none';
 			if (demoBtn) demoBtn.style.display = 'none';
@@ -192,7 +192,7 @@
 						}
 					}
 
-					setBadge('PENDING', 'pending');
+					setBadge('PENDIENTE', 'pending');
 					setMessage('Esperando confirmación de tu banco...');
 					updateCountdown();
 					countdownTimer = setInterval(updateCountdown, 1000);

@@ -564,7 +564,7 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 					<img src="<?php echo esc_url( PULSOPAY_PLUGIN_URL . 'assets/img/pulsopay-icon.svg' ); ?>" alt="PulsoPay" width="28" height="28" />
 					<h3 class="pulsopay-receipt-title"><?php esc_html_e( 'Paga con CoDi® vía PEY', 'pulsopay-woocommerce' ); ?></h3>
 				</div>
-				<span id="pulsopay-status-badge" class="pulsopay-badge pulsopay-badge--pending">PENDING</span>
+				<span id="pulsopay-status-badge" class="pulsopay-badge pulsopay-badge--pending">PENDIENTE</span>
 			</div>
 
 			<div class="pulsopay-amount">

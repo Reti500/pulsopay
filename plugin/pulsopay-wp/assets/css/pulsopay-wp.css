@@ -69,6 +69,7 @@
 
 .pulsopay-wp-phone-wrap input {
 	width: 100%;
+	box-sizing: border-box;
 	padding: 10px;
 	border: 1px solid #cbd5e1;
 	border-radius: 8px;
@@ -113,6 +114,7 @@
 .pulsopay-wp-btn {
 	display: inline-block;
 	width: 100%;
+	box-sizing: border-box;
 	padding: 11px 16px;
 	border: none;
 	border-radius: 8px;

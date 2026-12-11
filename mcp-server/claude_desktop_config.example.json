@@ -6,8 +6,6 @@
         "/RUTA/A/pulsopay/mcp-server/server.py"
       ],
       "env": {
-        "AWS_REGION": "us-east-1",
-        "TABLE_NAME": "PeyCodiTransactions",
         "AWS_API_URL": "https://tu-api-id.execute-api.us-east-1.amazonaws.com",
         "DEFAULT_STORE_ID": "tu-tienda-mx",
         "PEY_API_KEY": "sk_live_reemplaza_con_tu_api_key",

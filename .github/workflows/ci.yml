@@ -20,10 +20,12 @@ jobs:
           python-version: "3.11"
 
       - name: Check Python syntax
-        run: python -m compileall -q infra/lambdas infra/infra infra/tests
+        run: python -m compileall -q infra/lambdas infra/infra infra/tests mcp-server
 
-      - name: Run Lambda unit tests
-        run: python -m unittest discover -s infra/tests -v
+      - name: Run Lambda & MCP unit tests
+        run: |
+          python -m unittest discover -s infra/tests -v
+          python -m unittest discover -s mcp-server/tests -v
 
       - name: Validate CDK synthesis
         run: |

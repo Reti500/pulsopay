@@ -37,10 +37,17 @@
 		return (mins < 10 ? '0' : '') + mins + ':' + (secs < 10 ? '0' : '') + secs;
 	}
 
+	var STATUS_LABELS = {
+		PENDING: 'PENDIENTE',
+		PAID: 'PAGADO',
+		EXPIRED: 'EXPIRADO',
+		ERROR: 'ERROR'
+	};
+
 	function setStatus(state, message) {
 		if (statusBadgeEl) {
 			statusBadgeEl.className = 'pulsopay-badge pulsopay-badge--' + state.toLowerCase();
-			statusBadgeEl.textContent = state;
+			statusBadgeEl.textContent = STATUS_LABELS[state] || state;
 		}
 		if (statusMsgEl && message) {
 			statusMsgEl.textContent = message;

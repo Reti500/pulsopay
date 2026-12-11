@@ -134,6 +134,7 @@
 						onChange: function (e) { setPhone(e.target.value); },
 						style: {
 							width: '100%',
+							boxSizing: 'border-box',
 							padding: '10px 12px',
 							border: '1px solid #8c8f94',
 							borderRadius: '4px'

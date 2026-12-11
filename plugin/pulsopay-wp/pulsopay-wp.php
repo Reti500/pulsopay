@@ -3,7 +3,7 @@
  * Plugin Name:       PulsoPay - Pagos CoDi® vía PEY para WordPress
  * Plugin URI:        https://github.com/Reti500/pulsopay
  * Description:       Cobra con CoDi® vía PEY en cualquier sitio WordPress mediante shortcode [pulsopay], sin depender de WooCommerce.
- * Version:           1.0.7
+ * Version:           1.0.8
  * Author:            PulsoPay
  * License:           MIT
  * License URI:       https://opensource.org/licenses/MIT
@@ -14,7 +14,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'PULSOPAY_WP_VERSION', '1.0.7' );
+define( 'PULSOPAY_WP_VERSION', '1.0.8' );
 define( 'PULSOPAY_WP_PLUGIN_FILE', __FILE__ );
 define( 'PULSOPAY_WP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'PULSOPAY_WP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
