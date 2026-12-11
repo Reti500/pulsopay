@@ -24,6 +24,26 @@ El proyecto incluye dos plugins listos para instalar:
 
 ---
 
+## Capturas de Pantalla
+
+| Tienda Demo (Productos Software Gambit) | Checkout WooCommerce Blocks (QR + Push) |
+| :---: | :---: |
+| ![Tienda demo con productos virtuales Software Gambit](docs/tienda-demo-shop.png) | ![Opciones de pago CoDi en WooCommerce Checkout](docs/checkout-opciones-codi.png) |
+
+| Cobro Rápido QR (`[pulsopay]`) | Cobro CoDi® Push en Tiempo Real |
+| :---: | :---: |
+| ![Cobro rápido QR CoDi con contador en vivo](docs/cobro-qr-codi.png) | ![Pantalla de cobro CoDi Push pendiente con reenvío](docs/cobro-push-codi.png) |
+
+| Wizard de Configuración (Cloud / Self-Hosted) | Widget de Ahorro en WP Admin |
+| :---: | :---: |
+| ![Wizard de PulsoPay Cloud y Self-Hosted](docs/wizard-setup-cloud.png) | ![Widget de ahorro en comisiones CoDi en WP Admin](docs/widget-ahorro-wp.png) |
+
+**Historial de Cobros en WordPress Universal (`[pulsopay]`):**
+
+![Historial de cobros recientes del shortcode pulsopay](docs/historial-cobros-wp.png)
+
+---
+
 ## Tecnologías de Nube y Stack
 
 PulsoPay está construido sobre infraestructura 100% serverless (pago por uso, sin servidores encendidos 24/7):

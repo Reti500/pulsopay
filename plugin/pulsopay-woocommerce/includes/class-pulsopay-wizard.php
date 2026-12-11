@@ -80,9 +80,14 @@ class PulsoPay_Wizard {
 			return;
 		}
 
+		$local_qr_js = PULSOPAY_PLUGIN_DIR . 'assets/js/qrcode.min.js';
+		$qr_js_url   = file_exists( $local_qr_js )
+			? PULSOPAY_PLUGIN_URL . 'assets/js/qrcode.min.js'
+			: 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js';
+
 		wp_enqueue_script(
 			'pulsopay-wizard-qrcodejs',
-			'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js',
+			$qr_js_url,
 			array(),
 			'1.0.0',
 			true

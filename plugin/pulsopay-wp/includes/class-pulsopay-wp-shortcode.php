@@ -17,9 +17,25 @@ class PulsoPay_WP_Shortcode {
 	 */
 	public static function init() {
 		add_shortcode( 'pulsopay', array( __CLASS__, 'render_shortcode' ) );
+		add_action( 'rest_api_init', array( __CLASS__, 'register_rest_routes' ) );
 		add_action( 'wp_ajax_pulsopay_wp_create_charge', array( __CLASS__, 'ajax_create_charge' ) );
 		add_action( 'wp_ajax_nopriv_pulsopay_wp_create_charge', array( __CLASS__, 'ajax_create_charge' ) );
 		add_action( 'wp_ajax_pulsopay_wp_simulate_payment', array( __CLASS__, 'ajax_simulate_payment' ) );
+	}
+
+	/**
+	 * Register REST API webhook endpoint for AWS payment confirmations.
+	 */
+	public static function register_rest_routes() {
+		register_rest_route(
+			'pulsopay/v1',
+			'/webhook',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( __CLASS__, 'handle_rest_webhook' ),
+				'permission_callback' => '__return_true',
+			)
+		);
 	}
 
 	/**
@@ -76,9 +92,14 @@ class PulsoPay_WP_Shortcode {
 			array(),
 			PULSOPAY_WP_VERSION
 		);
+		$local_qr_js = PULSOPAY_WP_PLUGIN_DIR . 'assets/js/qrcode.min.js';
+		$qr_js_url   = file_exists( $local_qr_js )
+			? PULSOPAY_WP_PLUGIN_URL . 'assets/js/qrcode.min.js'
+			: 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js';
+
 		wp_enqueue_script(
 			'pulsopay-wp-qrcodejs',
-			'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js',
+			$qr_js_url,
 			array(),
 			'1.0.0',
 			true
@@ -214,7 +235,7 @@ class PulsoPay_WP_Shortcode {
 			'order_id'        => $order_id,
 			'amount_cents'    => $amount_cents,
 			'type'            => $mode,
-			'wc_callback_url' => home_url( '/' ),
+			'wc_callback_url' => rest_url( 'pulsopay/v1/webhook' ),
 			'pey_api_key'     => $settings['pey_api_key'],
 			'concept'         => $concept,
 		);
@@ -259,6 +280,26 @@ class PulsoPay_WP_Shortcode {
 		}
 
 		$ref = sanitize_text_field( (string) $data['pey_reference'] );
+
+		$payments = get_option( 'pulsopay_wp_payments', array() );
+		if ( ! is_array( $payments ) ) {
+			$payments = array();
+		}
+		$payments[ $ref ] = array(
+			'pey_reference' => $ref,
+			'order_id'      => $order_id,
+			'concept'       => $concept,
+			'amount_cents'  => $amount_cents,
+			'mode'          => $mode,
+			'status'        => 'PENDING',
+			'created_at'    => time(),
+			'paid_at'       => 0,
+		);
+		if ( count( $payments ) > 100 ) {
+			$payments = array_slice( $payments, -100, 100, true );
+		}
+		update_option( 'pulsopay_wp_payments', $payments, false );
+
 		wp_send_json_success(
 			array(
 				'pey_reference'  => $ref,
@@ -321,6 +362,97 @@ class PulsoPay_WP_Shortcode {
 		}
 
 		wp_send_json_success( array( 'simulated' => true ) );
+	}
+
+	/**
+	 * Handle signed payment confirmation webhooks from AWS Lambda.
+	 *
+	 * @param WP_REST_Request $request Incoming REST request.
+	 * @return WP_REST_Response
+	 */
+	public static function handle_rest_webhook( WP_REST_Request $request ): WP_REST_Response {
+		$settings      = pulsopay_wp_get_settings();
+		$shared_secret = isset( $settings['shared_secret'] ) ? (string) $settings['shared_secret'] : '';
+		if ( '' === $shared_secret ) {
+			return new WP_REST_Response( array( 'error' => 'Shared secret not configured' ), 500 );
+		}
+
+		$raw_body  = (string) $request->get_body();
+		$timestamp = sanitize_text_field( (string) $request->get_header( 'x-pulsopay-timestamp' ) );
+		$signature = sanitize_text_field( (string) $request->get_header( 'x-pulsopay-signature' ) );
+
+		if ( '' === $raw_body || '' === $timestamp || '' === $signature || ! ctype_digit( $timestamp ) ) {
+			return new WP_REST_Response( array( 'error' => 'Missing or invalid signature headers' ), 401 );
+		}
+
+		if ( abs( time() - (int) $timestamp ) > 300 ) {
+			return new WP_REST_Response( array( 'error' => 'Webhook timestamp outside tolerance window' ), 401 );
+		}
+
+		$expected_signature = hash_hmac( 'sha256', $timestamp . '.' . $raw_body, $shared_secret );
+		if ( ! hash_equals( $expected_signature, strtolower( $signature ) ) ) {
+			return new WP_REST_Response( array( 'error' => 'Invalid HMAC signature' ), 401 );
+		}
+
+		$data = json_decode( $raw_body, true );
+		if ( ! is_array( $data ) || empty( $data['pey_reference'] ) ) {
+			return new WP_REST_Response( array( 'error' => 'Invalid JSON payload' ), 400 );
+		}
+
+		$status        = isset( $data['status'] ) ? sanitize_text_field( (string) $data['status'] ) : '';
+		$pey_reference = sanitize_text_field( (string) $data['pey_reference'] );
+		$webhook_store = isset( $data['store_id'] ) ? sanitize_text_field( (string) $data['store_id'] ) : '';
+
+		$expected_store = ! empty( $settings['store_id'] ) ? (string) $settings['store_id'] : pulsopay_wp_default_store_id();
+		if ( '' !== $webhook_store && $webhook_store !== $expected_store ) {
+			return new WP_REST_Response( array( 'error' => 'Store ID mismatch' ), 403 );
+		}
+
+		if ( 'PAID' !== $status ) {
+			return new WP_REST_Response( array( 'status' => 'ignored' ), 200 );
+		}
+
+		$payments = get_option( 'pulsopay_wp_payments', array() );
+		if ( ! is_array( $payments ) || ! isset( $payments[ $pey_reference ] ) ) {
+			return new WP_REST_Response( array( 'error' => 'Charge reference not found' ), 404 );
+		}
+
+		$record = $payments[ $pey_reference ];
+		if ( isset( $record['status'] ) && 'PAID' === $record['status'] ) {
+			return new WP_REST_Response(
+				array(
+					'status'        => 'already_paid',
+					'pey_reference' => $pey_reference,
+					'idempotent'    => true,
+				),
+				200
+			);
+		}
+
+		if ( isset( $data['amount_cents'], $record['amount_cents'] ) && absint( $data['amount_cents'] ) !== absint( $record['amount_cents'] ) ) {
+			return new WP_REST_Response( array( 'error' => 'Charge amount mismatch' ), 400 );
+		}
+
+		$record['status']  = 'PAID';
+		$record['paid_at'] = time();
+		$payments[ $pey_reference ] = $record;
+		update_option( 'pulsopay_wp_payments', $payments, false );
+
+		/**
+		 * Fires when a standalone [pulsopay] payment is confirmed via signed AWS webhook.
+		 *
+		 * @param array $record  Local payment record.
+		 * @param array $data    Decoded webhook payload.
+		 */
+		do_action( 'pulsopay_wp_payment_completed', $record, $data );
+
+		return new WP_REST_Response(
+			array(
+				'status'        => 'paid',
+				'pey_reference' => $pey_reference,
+			),
+			200
+		);
 	}
 }
 

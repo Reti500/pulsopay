@@ -527,9 +527,14 @@ class WC_Gateway_PulsoPay extends WC_Payment_Gateway {
 			array(),
 			PULSOPAY_VERSION
 		);
+		$local_qr_js = PULSOPAY_PLUGIN_DIR . 'assets/js/qrcode.min.js';
+		$qr_js_url   = file_exists( $local_qr_js )
+			? PULSOPAY_PLUGIN_URL . 'assets/js/qrcode.min.js'
+			: 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js';
+
 		wp_enqueue_script(
 			'pulsopay-qrcodejs',
-			'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js',
+			$qr_js_url,
 			array(),
 			'1.0.0',
 			true

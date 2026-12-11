@@ -3,7 +3,7 @@
  * Plugin Name:       PulsoPay - Pagos CoDi® vía PEY para WordPress
  * Plugin URI:        https://github.com/Reti500/pulsopay
  * Description:       Cobra con CoDi® vía PEY en cualquier sitio WordPress mediante shortcode [pulsopay], sin depender de WooCommerce.
- * Version:           1.1.1
+ * Version:           1.1.2
  * Author:            PulsoPay
  * License:           MIT
  * License URI:       https://opensource.org/licenses/MIT
@@ -14,7 +14,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'PULSOPAY_WP_VERSION', '1.1.1' );
+define( 'PULSOPAY_WP_VERSION', '1.1.2' );
 define( 'PULSOPAY_WP_PLUGIN_FILE', __FILE__ );
 define( 'PULSOPAY_WP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'PULSOPAY_WP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -179,6 +179,49 @@ function pulsopay_wp_render_settings_page() {
 		<h2><?php esc_html_e( 'Cómo usar el Shortcode', 'pulsopay-wp' ); ?></h2>
 		<p><?php esc_html_e( 'Pega el siguiente shortcode en cualquier página, entrada o landing:', 'pulsopay-wp' ); ?></p>
 		<code>[pulsopay amount="150" concept="Consulta médica" button_text="Pagar con CoDi®"]</code>
+
+		<hr />
+		<h2><?php esc_html_e( 'Historial de Cobros Recientes ([pulsopay])', 'pulsopay-wp' ); ?></h2>
+		<?php
+		$payments = get_option( 'pulsopay_wp_payments', array() );
+		if ( ! is_array( $payments ) || empty( $payments ) ) :
+			?>
+			<p><?php esc_html_e( 'Aún no hay cobros registrados desde el shortcode [pulsopay].', 'pulsopay-wp' ); ?></p>
+		<?php else : ?>
+			<?php $recent_payments = array_reverse( $payments, true ); ?>
+			<table class="widefat striped" style="max-width: 980px; margin-top: 12px;">
+				<thead>
+					<tr>
+						<th><?php esc_html_e( 'Referencia PEY', 'pulsopay-wp' ); ?></th>
+						<th><?php esc_html_e( 'Concepto', 'pulsopay-wp' ); ?></th>
+						<th><?php esc_html_e( 'Monto (MXN)', 'pulsopay-wp' ); ?></th>
+						<th><?php esc_html_e( 'Tipo', 'pulsopay-wp' ); ?></th>
+						<th><?php esc_html_e( 'Estado', 'pulsopay-wp' ); ?></th>
+						<th><?php esc_html_e( 'Fecha', 'pulsopay-wp' ); ?></th>
+					</tr>
+				</thead>
+				<tbody>
+					<?php foreach ( array_slice( $recent_payments, 0, 25, true ) as $payment ) : ?>
+						<?php
+						$amount_mxn = isset( $payment['amount_cents'] ) ? ( (int) $payment['amount_cents'] / 100 ) : 0;
+						$status_raw = isset( $payment['status'] ) ? (string) $payment['status'] : 'PENDING';
+						$status_lbl = ( 'PAID' === $status_raw )
+							? __( 'PAGADO', 'pulsopay-wp' )
+							: __( 'PENDIENTE', 'pulsopay-wp' );
+						$ts         = ! empty( $payment['paid_at'] ) ? (int) $payment['paid_at'] : (int) ( $payment['created_at'] ?? 0 );
+						?>
+						<tr>
+							<td><code><?php echo esc_html( (string) ( $payment['pey_reference'] ?? '' ) ); ?></code></td>
+							<td><?php echo esc_html( (string) ( $payment['concept'] ?? '' ) ); ?></td>
+							<td><?php echo esc_html( '$' . number_format( $amount_mxn, 2 ) ); ?></td>
+							<td><?php echo esc_html( strtoupper( (string) ( $payment['mode'] ?? 'qr' ) ) ); ?></td>
+							<td><strong><?php echo esc_html( $status_lbl ); ?></strong></td>
+							<td><?php echo esc_html( $ts > 0 ? wp_date( 'Y-m-d H:i:s', $ts ) : '-' ); ?></td>
+						</tr>
+					<?php endforeach; ?>
+				</tbody>
+			</table>
+		<?php endif; ?>
 	</div>
 	<?php
 }
