@@ -1,15 +1,22 @@
 import hashlib
 import hmac
+import os
 import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 LAMBDAS_DIR = Path(__file__).resolve().parent.parent / "lambdas"
 if str(LAMBDAS_DIR) not in sys.path:
     sys.path.insert(0, str(LAMBDAS_DIR))
 
-from security import AuthError, validate_callback_url, verify_store_hmac  # noqa: E402
+from security import (  # noqa: E402
+    AuthError,
+    resolve_store_shared_secret,
+    validate_callback_url,
+    verify_store_hmac,
+)
 
 
 class TestSecurity(unittest.TestCase):
@@ -71,6 +78,38 @@ class TestSecurity(unittest.TestCase):
                 "https://evil.example.com/hook",
                 allowed_hosts_csv="buildershop.softwaregambit.com",
             )
+
+    @patch("security.resolve_tenant_config")
+    def test_resolve_store_shared_secret_active_tenant_and_fallback(
+        self, mock_resolve: MagicMock
+    ) -> None:
+        os.environ["WC_SHARED_SECRET"] = "global_secret"
+        os.environ["ALLOWED_CALLBACK_HOSTS"] = "global.example.com"
+
+        mock_resolve.return_value = None
+        secret, hosts = resolve_store_shared_secret("self-hosted-store")
+        self.assertEqual(secret, "global_secret")
+        self.assertEqual(hosts, "global.example.com")
+
+        mock_resolve.return_value = {
+            "store_id": "cloud-store",
+            "status": "ACTIVE",
+            "expires_at": int(time.time()) + 3600,
+            "wc_shared_secret": "tenant_isolated_secret",
+            "allowed_callback_host": "cloud-store.mx",
+        }
+        secret, hosts = resolve_store_shared_secret("cloud-store")
+        self.assertEqual(secret, "tenant_isolated_secret")
+        self.assertEqual(hosts, "cloud-store.mx")
+
+        mock_resolve.return_value = {
+            "store_id": "expired-store",
+            "status": "ACTIVE",
+            "expires_at": int(time.time()) - 10,
+            "wc_shared_secret": "tenant_isolated_secret",
+        }
+        with self.assertRaises(AuthError):
+            resolve_store_shared_secret("expired-store")
 
 
 if __name__ == "__main__":

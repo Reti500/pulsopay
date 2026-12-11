@@ -48,6 +48,21 @@ class CoDiFlowStack(Stack):
             projection_type=dynamodb.ProjectionType.ALL,
         )
 
+        tenants_table = dynamodb.Table(
+            self,
+            "PulsoPayTenants",
+            table_name="PulsoPayTenants",
+            partition_key=dynamodb.Attribute(
+                name="store_id",
+                type=dynamodb.AttributeType.STRING,
+            ),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            removal_policy=RemovalPolicy.RETAIN,
+            point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(
+                point_in_time_recovery_enabled=True
+            ),
+        )
+
         lambdas_dir = str(Path(__file__).resolve().parent.parent / "lambdas")
         wc_shared_secret = os.getenv("WC_SHARED_SECRET", "")
         allowed_callback_hosts = os.getenv("ALLOWED_CALLBACK_HOSTS", "")
@@ -57,8 +72,12 @@ class CoDiFlowStack(Stack):
             handler: str,
             extra_env: dict[str, str] | None = None,
             read_only: bool = False,
+            grant_tenants_read: bool = False,
+            grant_tenants_write: bool = False,
         ) -> _lambda.Function:
             env = {"TABLE_NAME": transactions_table.table_name}
+            if grant_tenants_read or grant_tenants_write:
+                env["TENANTS_TABLE_NAME"] = tenants_table.table_name
             if extra_env:
                 env.update(extra_env)
             fn = _lambda.Function(
@@ -74,6 +93,10 @@ class CoDiFlowStack(Stack):
                 transactions_table.grant_read_data(fn)
             else:
                 transactions_table.grant_read_write_data(fn)
+            if grant_tenants_write:
+                tenants_table.grant_read_write_data(fn)
+            elif grant_tenants_read:
+                tenants_table.grant_read_data(fn)
             return fn
 
         create_charge_fn = create_lambda(
@@ -83,6 +106,7 @@ class CoDiFlowStack(Stack):
                 "WC_SHARED_SECRET": wc_shared_secret,
                 "ALLOWED_CALLBACK_HOSTS": allowed_callback_hosts,
             },
+            grant_tenants_read=True,
         )
         pey_webhook_fn = create_lambda(
             "PeyWebhookFn",
@@ -91,6 +115,7 @@ class CoDiFlowStack(Stack):
                 "PEY_WEBHOOK_SECRET": os.getenv("PEY_WEBHOOK_SECRET", ""),
                 "WC_SHARED_SECRET": wc_shared_secret,
             },
+            grant_tenants_write=True,
         )
         check_status_fn = create_lambda("CheckStatusFn", "check_status.handler")
         get_savings_fn = create_lambda(
@@ -98,6 +123,21 @@ class CoDiFlowStack(Stack):
             "get_savings.handler",
             extra_env={"WC_SHARED_SECRET": wc_shared_secret},
             read_only=True,
+            grant_tenants_read=True,
+        )
+        tenant_subscribe_fn = create_lambda(
+            "TenantSubscribeFn",
+            "tenant_billing.subscribe_handler",
+            extra_env={
+                "PLATFORM_PEY_API_KEY": os.getenv("PLATFORM_PEY_API_KEY", os.getenv("PEY_API_KEY", "")),
+                "CLOUD_MONTHLY_PRICE_CENTS": os.getenv("CLOUD_MONTHLY_PRICE_CENTS", "1"),
+                "CLOUD_YEARLY_PRICE_CENTS": os.getenv("CLOUD_YEARLY_PRICE_CENTS", "1"),
+            },
+        )
+        tenant_activation_fn = create_lambda(
+            "TenantActivationFn",
+            "tenant_billing.activation_status_handler",
+            grant_tenants_read=True,
         )
 
         cors_raw = os.getenv("ALLOWED_CORS_ORIGINS", "*")
@@ -129,6 +169,8 @@ class CoDiFlowStack(Stack):
             ("/webhooks/pey", [apigwv2.HttpMethod.POST], "PeyWebhookIntegration", pey_webhook_fn),
             ("/charges/{reference}", [apigwv2.HttpMethod.GET], "CheckStatusIntegration", check_status_fn),
             ("/metrics/savings", [apigwv2.HttpMethod.GET], "GetSavingsIntegration", get_savings_fn),
+            ("/tenants/subscribe", [apigwv2.HttpMethod.POST], "TenantSubscribeIntegration", tenant_subscribe_fn),
+            ("/tenants/activation/{reference}", [apigwv2.HttpMethod.GET], "TenantActivationIntegration", tenant_activation_fn),
         ]
 
         if os.getenv("ENABLE_DEMO_ENDPOINT", "false").strip().lower() == "true":
@@ -139,6 +181,7 @@ class CoDiFlowStack(Stack):
                     "DEMO_SIMULATE_SECRET": os.getenv("DEMO_SIMULATE_SECRET", ""),
                     "WC_SHARED_SECRET": wc_shared_secret,
                 },
+                grant_tenants_write=True,
             )
             routes.append(
                 (
@@ -167,4 +210,10 @@ class CoDiFlowStack(Stack):
             "TransactionsTableName",
             value=transactions_table.table_name,
             description="DynamoDB table name for CoDi transactions",
+        )
+        CfnOutput(
+            self,
+            "TenantsTableName",
+            value=tenants_table.table_name,
+            description="DynamoDB table name for multi-tenant licenses and secrets",
         )

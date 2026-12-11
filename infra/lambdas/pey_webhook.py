@@ -9,6 +9,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from security import resolve_store_shared_secret
+
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
@@ -178,14 +180,77 @@ def _extract_webhook_amount_cents(raw_payload: dict[str, Any]) -> int | None:
     return None
 
 
+def _get_tenants_table():
+    """Return the PulsoPayTenants DynamoDB Table resource lazily."""
+    import boto3
+
+    return boto3.resource("dynamodb").Table(os.environ["TENANTS_TABLE_NAME"])
+
+
+def _activate_tenant_subscription(
+    table: Any,
+    pey_reference: str,
+    item: dict[str, Any],
+    paid_at: int,
+) -> tuple[int, dict[str, Any]]:
+    """Activate or renew a tenant license in PulsoPayTenants upon subscription payment."""
+    tenant_store_id = str(item.get("tenant_store_id") or "").strip()
+    if not tenant_store_id:
+        return 400, {"error": "Missing tenant_store_id in subscription transaction"}
+
+    duration_days = int(item.get("duration_days", 30))
+    license_expires_at = paid_at + (duration_days * 86400)
+
+    tenants_table = _get_tenants_table()
+    tenants_table.put_item(
+        Item={
+            "store_id": tenant_store_id,
+            "plan": str(item.get("plan", "cloud_monthly")),
+            "status": "ACTIVE",
+            "wc_shared_secret": str(item.get("pending_wc_shared_secret", "")),
+            "allowed_callback_host": str(item.get("allowed_callback_host", "")),
+            "activated_at": paid_at,
+            "expires_at": license_expires_at,
+            "last_pey_reference": pey_reference,
+        }
+    )
+
+    table.update_item(
+        Key={"pey_reference": pey_reference},
+        UpdateExpression="SET wc_notified = :notified",
+        ExpressionAttributeValues={":notified": True},
+    )
+
+    logger.info(
+        json.dumps(
+            {
+                "event": "tenant_subscription_activated",
+                "store_id": tenant_store_id,
+                "pey_reference": pey_reference,
+                "expires_at": license_expires_at,
+            }
+        )
+    )
+    return 200, {
+        "status": "PAID",
+        "pey_reference": pey_reference,
+        "tenant_activated": True,
+        "store_id": tenant_store_id,
+    }
+
+
 def _deliver_wc_callback(
     table: Any,
     pey_reference: str,
     item: dict[str, Any],
     paid_at: int,
 ) -> tuple[int, dict[str, Any]]:
-    """Deliver signed callback to WooCommerce and return 502 on failure so PEY retries."""
-    shared_secret = os.environ.get("WC_SHARED_SECRET", "")
+    """Deliver signed callback to WooCommerce (or activate tenant subscription) and return 502 on failure."""
+    if item.get("tx_kind") == "SUBSCRIPTION":
+        return _activate_tenant_subscription(table, pey_reference, item, paid_at)
+
+    store_id = str(item.get("store_id") or "")
+    shared_secret, _ = resolve_store_shared_secret(store_id, check_expiry=False)
     wc_payload = {
         "pey_reference": pey_reference,
         "store_id": item.get("store_id"),

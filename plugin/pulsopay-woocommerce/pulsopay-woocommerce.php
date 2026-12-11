@@ -3,7 +3,7 @@
  * Plugin Name:       PulsoPay - CoDi® vía PEY para WooCommerce
  * Plugin URI:        https://github.com/Reti500/pulsopay
  * Description:       Acepta pagos instantáneos cuenta a cuenta con CoDi® vía PEY en WooCommerce con dashboard de ahorro en comisiones.
- * Version:           1.0.8
+ * Version:           1.1.0
  * Author:            PulsoPay
  * License:           MIT
  * License URI:       https://opensource.org/licenses/MIT
@@ -15,7 +15,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'PULSOPAY_VERSION', '1.0.8' );
+define( 'PULSOPAY_VERSION', '1.1.0' );
 define( 'PULSOPAY_PLUGIN_FILE', __FILE__ );
 define( 'PULSOPAY_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'PULSOPAY_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -85,6 +85,11 @@ function pulsopay_init_plugin() {
 	$widget_file = PULSOPAY_PLUGIN_DIR . 'includes/class-pulsopay-dashboard-widget.php';
 	if ( file_exists( $widget_file ) ) {
 		require_once $widget_file;
+	}
+
+	$wizard_file = PULSOPAY_PLUGIN_DIR . 'includes/class-pulsopay-wizard.php';
+	if ( file_exists( $wizard_file ) ) {
+		require_once $wizard_file;
 	}
 }
 add_action( 'plugins_loaded', 'pulsopay_init_plugin', 11 );

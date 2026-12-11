@@ -6,7 +6,12 @@ import time
 from typing import Any
 
 from pey_client import PeyApiError, PeyClient
-from security import AuthError, validate_callback_url, verify_store_hmac
+from security import (
+    AuthError,
+    resolve_store_shared_secret,
+    validate_callback_url,
+    verify_store_hmac,
+)
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -51,7 +56,9 @@ def _parse_body(raw_body: str) -> dict[str, Any]:
     return parsed
 
 
-def _validate_payload(body: dict[str, Any]) -> dict[str, Any]:
+def _validate_payload(
+    body: dict[str, Any], allowed_hosts_csv: str = ""
+) -> dict[str, Any]:
     """Validate and normalize inputs for POST /charges."""
     store_id = str(body.get("store_id", "")).strip()
     order_id = str(body.get("order_id", "")).strip()
@@ -66,9 +73,7 @@ def _validate_payload(body: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("store_id is required")
     if not order_id:
         raise ValueError("order_id is required")
-    wc_callback_url = validate_callback_url(
-        wc_callback_url, os.environ.get("ALLOWED_CALLBACK_HOSTS", "")
-    )
+    wc_callback_url = validate_callback_url(wc_callback_url, allowed_hosts_csv)
     if not pey_api_key:
         raise ValueError("pey_api_key is required")
     if charge_type not in ("qr", "push"):
@@ -101,8 +106,15 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     except ValueError as exc:
         return _json_response(400, {"error": str(exc)})
 
-    shared_secret = os.environ.get("WC_SHARED_SECRET", "")
     try:
+        body = _parse_body(raw_body)
+    except (ValueError, json.JSONDecodeError) as exc:
+        logger.warning(json.dumps({"event": "create_charge_validation_error", "error": str(exc)}))
+        return _json_response(400, {"error": str(exc)})
+
+    store_id = str(body.get("store_id", "")).strip()
+    try:
+        shared_secret, allowed_hosts = resolve_store_shared_secret(store_id)
         verify_store_hmac(
             headers=event.get("headers") or {},
             message=raw_body,
@@ -116,9 +128,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return _json_response(401, {"error": str(exc)})
 
     try:
-        body = _parse_body(raw_body)
-        params = _validate_payload(body)
-    except (ValueError, json.JSONDecodeError) as exc:
+        params = _validate_payload(body, allowed_hosts_csv=allowed_hosts)
+    except ValueError as exc:
         logger.warning(json.dumps({"event": "create_charge_validation_error", "error": str(exc)}))
         return _json_response(400, {"error": str(exc)})
 

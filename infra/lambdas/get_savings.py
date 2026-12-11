@@ -3,7 +3,7 @@ import logging
 import os
 from typing import Any
 
-from security import AuthError, verify_store_hmac
+from security import AuthError, resolve_store_shared_secret, verify_store_hmac
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -55,8 +55,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if not store_id:
         return _json_response(400, {"error": "store_id query parameter is required"})
 
-    shared_secret = os.environ.get("WC_SHARED_SECRET", "")
     try:
+        shared_secret, _ = resolve_store_shared_secret(store_id)
         verify_store_hmac(
             headers=event.get("headers") or {},
             message=f"GET:/metrics/savings:{store_id}",
