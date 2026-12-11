@@ -199,7 +199,7 @@ class PulsoPay_Wizard {
 							<p><?php esc_html_e( 'Si desplegaste tu propio stack AWS CDK, conecta tu URL y secreto aquí:', 'pulsopay-woocommerce' ); ?></p>
 							<p>
 								<label for="pp-wiz-sh-url"><?php esc_html_e( 'URL del API Gateway (AWS):', 'pulsopay-woocommerce' ); ?></label><br />
-								<input type="url" id="pp-wiz-sh-url" class="regular-text" style="width:100%;" value="<?php echo esc_attr( $aws_api_url ); ?>" placeholder="https://xxxx.execute-api.us-east-1.amazonaws.com" />
+								<input type="url" id="pp-wiz-sh-url" class="regular-text" style="width:100%;" placeholder="https://xxxx.execute-api.us-east-1.amazonaws.com" />
 							</p>
 							<p>
 								<label for="pp-wiz-sh-secret"><?php esc_html_e( 'Secreto Compartido HMAC (WC_SHARED_SECRET):', 'pulsopay-woocommerce' ); ?></label><br />
@@ -213,13 +213,28 @@ class PulsoPay_Wizard {
 				</div>
 
 				<div id="pp-wiz-step-2" style="display:none; text-align:center;">
-					<h2><?php esc_html_e( 'Paso 2: Paga tu activación con CoDi®', 'pulsopay-woocommerce' ); ?></h2>
+					<div style="display:flex; align-items:center; justify-content:center; gap:12px; margin-bottom:8px;">
+						<h2 style="margin:0;"><?php esc_html_e( 'Paso 2: Paga tu activación con CoDi®', 'pulsopay-woocommerce' ); ?></h2>
+						<span id="pp-wiz-badge" style="display:inline-block; padding:4px 12px; border-radius:9999px; font-size:12px; font-weight:700; background:#fef3c7; color:#92400e;">PENDIENTE</span>
+					</div>
 					<p id="pp-wiz-charge-summary"></p>
 					<div id="pp-wiz-qr" style="display:flex; justify-content:center; margin:16px auto;"></div>
 					<p id="pp-wiz-push-msg" style="display:none; font-weight:600;">
 						<?php esc_html_e( 'Notificación Push CoDi® enviada a tu celular. Autorízala en tu app bancaria.', 'pulsopay-woocommerce' ); ?>
 					</p>
+					<p style="margin:10px 0;">
+						<?php esc_html_e( 'Tiempo restante para pagar:', 'pulsopay-woocommerce' ); ?>
+						<strong id="pp-wiz-countdown">10:00</strong>
+					</p>
 					<p id="pp-wiz-poll-status"><?php esc_html_e( 'Esperando confirmación de pago CoDi®...', 'pulsopay-woocommerce' ); ?></p>
+					<div style="display:flex; justify-content:center; gap:10px; margin-top:14px;">
+						<button type="button" id="pp-wiz-back" class="button button-secondary">
+							<?php esc_html_e( '← Volver a planes', 'pulsopay-woocommerce' ); ?>
+						</button>
+						<button type="button" id="pp-wiz-reissue" class="button button-primary" style="display:none;">
+							<?php esc_html_e( 'Generar nuevo cobro CoDi®', 'pulsopay-woocommerce' ); ?>
+						</button>
+					</div>
 				</div>
 
 				<div id="pp-wiz-step-3" style="display:none;">

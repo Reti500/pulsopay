@@ -19,13 +19,54 @@
 	var startCloudBtn = document.getElementById('pp-wiz-start-cloud');
 	var saveShBtn = document.getElementById('pp-wiz-save-sh');
 	var finishBtn = document.getElementById('pp-wiz-finish');
+	var backBtn = document.getElementById('pp-wiz-back');
+	var reissueBtn = document.getElementById('pp-wiz-reissue');
 
 	var qrEl = document.getElementById('pp-wiz-qr');
 	var pushMsgEl = document.getElementById('pp-wiz-push-msg');
 	var chargeSummaryEl = document.getElementById('pp-wiz-charge-summary');
 	var pollStatusEl = document.getElementById('pp-wiz-poll-status');
+	var badgeEl = document.getElementById('pp-wiz-badge');
+	var countdownEl = document.getElementById('pp-wiz-countdown');
 
 	var pollTimer = null;
+	var countdownTimer = null;
+	var currentExpiresAt = 0;
+
+	function formatSeconds(totalSeconds) {
+		var clamped = Math.max(0, Math.floor(totalSeconds));
+		var mins = Math.floor(clamped / 60);
+		var secs = clamped % 60;
+		return (mins < 10 ? '0' : '') + mins + ':' + (secs < 10 ? '0' : '') + secs;
+	}
+
+	function setBadge(state) {
+		if (!badgeEl) return;
+		if (state === 'PAID') {
+			badgeEl.textContent = 'APROBADO Y PAGADO';
+			badgeEl.style.background = '#d1fae5';
+			badgeEl.style.color = '#065f46';
+		} else if (state === 'EXPIRED') {
+			badgeEl.textContent = 'EXPIRADO';
+			badgeEl.style.background = '#fee2e2';
+			badgeEl.style.color = '#991b1b';
+		} else {
+			badgeEl.textContent = 'PENDIENTE';
+			badgeEl.style.background = '#fef3c7';
+			badgeEl.style.color = '#92400e';
+		}
+	}
+
+	function stopTimers() {
+		if (pollTimer) {
+			clearInterval(pollTimer);
+			pollTimer = null;
+		}
+		if (countdownTimer) {
+			clearInterval(countdownTimer);
+			countdownTimer = null;
+		}
+	}
 
 	function showFeedback(text, isError) {
 		if (!feedback) return;
@@ -89,24 +130,50 @@
 		});
 	}
 
-	function startPollingActivation(reference) {
-		if (pollTimer) clearInterval(pollTimer);
+	function handleExpired() {
+		stopTimers();
+		setBadge('EXPIRED');
+		if (countdownEl) countdownEl.textContent = '00:00';
+		if (pollStatusEl) pollStatusEl.textContent = 'El cobro expiró después de 10 minutos. Puedes generar un nuevo QR o volver a los planes.';
+		if (reissueBtn) reissueBtn.style.display = 'inline-block';
+		showFeedback('Cobro expirado.', true);
+	}
+
+	function updateCountdown() {
+		if (!countdownEl || !currentExpiresAt) return;
+		var remaining = currentExpiresAt - Math.floor(Date.now() / 1000);
+		if (remaining <= 0) {
+			handleExpired();
+			return;
+		}
+		countdownEl.textContent = formatSeconds(remaining);
+	}
+
+	function startPollingActivation(reference, expiresAt) {
+		stopTimers();
+		currentExpiresAt = expiresAt || (Math.floor(Date.now() / 1000) + 600);
+		setBadge('PENDING');
+		if (reissueBtn) reissueBtn.style.display = 'none';
+		if (pollStatusEl) pollStatusEl.textContent = 'Esperando confirmación de pago CoDi®...';
+
+		updateCountdown();
+		countdownTimer = setInterval(updateCountdown, 1000);
+
 		pollTimer = setInterval(function () {
 			postAjax(
 				'pulsopay_wizard_check_activation',
 				{ reference: reference },
 				function (data) {
 					if (data.status === 'PAID') {
-						clearInterval(pollTimer);
-						pollTimer = null;
-						if (pollStatusEl) pollStatusEl.textContent = '¡Pago confirmado! Licencia activada.';
+						stopTimers();
+						setBadge('PAID');
+						if (pollStatusEl) pollStatusEl.textContent = '¡Pago aprobado y confirmado! Activando tu licencia...';
 						showFeedback('Licencia PulsoPay Cloud activada correctamente.', false);
-						showStep(3);
+						setTimeout(function () {
+							showStep(3);
+						}, 900);
 					} else if (data.status === 'EXPIRED') {
-						clearInterval(pollTimer);
-						pollTimer = null;
-						if (pollStatusEl) pollStatusEl.textContent = 'El cobro expiró. Vuelve al Paso 1 para generar uno nuevo.';
-						showFeedback('Cobro expirado.', true);
+						handleExpired();
 					}
 				},
 				function () {}
@@ -114,52 +181,71 @@
 		}, 3000);
 	}
 
-	if (startCloudBtn) {
-		startCloudBtn.addEventListener('click', function () {
-			var plan = planSelect ? planSelect.value : 'cloud_monthly';
-			var mode = payModeSelect ? payModeSelect.value : 'qr';
-			var phone = phoneInput ? phoneInput.value.trim() : '';
+	function startCloudSubscription() {
+		var plan = planSelect ? planSelect.value : 'cloud_monthly';
+		var mode = payModeSelect ? payModeSelect.value : 'qr';
+		var phone = phoneInput ? phoneInput.value.trim() : '';
 
-			startCloudBtn.disabled = true;
-			showFeedback('Generando cobro CoDi® de activación...', false);
+		if (startCloudBtn) startCloudBtn.disabled = true;
+		if (reissueBtn) reissueBtn.disabled = true;
+		showFeedback('Generando cobro CoDi® de activación...', false);
 
-			postAjax(
-				'pulsopay_wizard_subscribe_cloud',
-				{ plan: plan, type: mode, phone: phone },
-				function (data) {
-					showFeedback('', false);
-					showStep(2);
+		postAjax(
+			'pulsopay_wizard_subscribe_cloud',
+			{ plan: plan, type: mode, phone: phone },
+			function (data) {
+				showFeedback('', false);
+				showStep(2);
+				if (startCloudBtn) startCloudBtn.disabled = false;
+				if (reissueBtn) reissueBtn.disabled = false;
 
-					var mxn = ((data.amount_cents || 1) / 100).toFixed(2);
-					if (chargeSummaryEl) {
-						chargeSummaryEl.textContent = 'Plan ' + data.plan + ' · Monto: $' + mxn + ' MXN · Ref: ' + data.pey_reference;
-					}
-
-					if (data.charge_type === 'push') {
-						if (qrEl) qrEl.innerHTML = '';
-						if (pushMsgEl) pushMsgEl.style.display = 'block';
-					} else if (qrEl && data.qr_data) {
-						if (pushMsgEl) pushMsgEl.style.display = 'none';
-						qrEl.innerHTML = '';
-						if (typeof window.QRCode === 'function') {
-							new window.QRCode(qrEl, {
-								text: data.qr_data,
-								width: 220,
-								height: 220,
-								colorDark: '#0f172a',
-								colorLight: '#ffffff',
-								correctLevel: window.QRCode.CorrectLevel.M
-							});
-						}
-					}
-
-					startPollingActivation(data.pey_reference);
-				},
-				function (err) {
-					startCloudBtn.disabled = false;
-					showFeedback(err, true);
+				var mxn = ((data.amount_cents || 1) / 100).toFixed(2);
+				if (chargeSummaryEl) {
+					chargeSummaryEl.textContent = 'Plan ' + data.plan + ' · Monto: $' + mxn + ' MXN · Ref: ' + data.pey_reference;
 				}
-			);
+
+				if (data.charge_type === 'push') {
+					if (qrEl) qrEl.innerHTML = '';
+					if (pushMsgEl) pushMsgEl.style.display = 'block';
+				} else if (qrEl && data.qr_data) {
+					if (pushMsgEl) pushMsgEl.style.display = 'none';
+					qrEl.innerHTML = '';
+					if (typeof window.QRCode === 'function') {
+						new window.QRCode(qrEl, {
+							text: data.qr_data,
+							width: 220,
+							height: 220,
+							colorDark: '#0f172a',
+							colorLight: '#ffffff',
+							correctLevel: window.QRCode.CorrectLevel.M
+						});
+					}
+				}
+
+				startPollingActivation(data.pey_reference, data.expires_at);
+			},
+			function (err) {
+				if (startCloudBtn) startCloudBtn.disabled = false;
+				if (reissueBtn) reissueBtn.disabled = false;
+				showFeedback(err, true);
+			}
+		);
+	}
+
+	if (startCloudBtn) {
+		startCloudBtn.addEventListener('click', startCloudSubscription);
+	}
+
+	if (reissueBtn) {
+		reissueBtn.addEventListener('click', startCloudSubscription);
+	}
+
+	if (backBtn) {
+		backBtn.addEventListener('click', function () {
+			stopTimers();
+			showFeedback('', false);
+			if (startCloudBtn) startCloudBtn.disabled = false;
+			showStep(1);
 		});
 	}
 

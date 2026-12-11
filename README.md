@@ -1,3 +1,5 @@
+![PulsoPay — Pagos CoDi® sin comisiones para WordPress y WooCommerce](docs/pulsopay-banner.jpg)
+
 # PulsoPay
 
 > **Pagos instantáneos cuenta a cuenta con CoDi® vía PEY (0% comisión) para cualquier sitio WordPress, impulsados por arquitectura serverless en AWS y operación mediante Agentes de IA (MCP).**
@@ -38,20 +40,20 @@ PulsoPay está construido sobre infraestructura 100% serverless (pago por uso, s
 
 ---
 
-## Implementación Rápida (Single-Tenant Self-Hosted)
+## Implementación Rápida y Modelo de Licencias (MIT + Cloud)
 
-Cada comercio despliega su propia instancia aislada de AWS CDK (ver sección siguiente) y conecta su WordPress en minutos:
+PulsoPay está publicado bajo **licencia MIT** (código abierto y uso comercial permitido) con dos modalidades compatibles desde el **Asistente de Activación (Wizard)** en **WooCommerce → PulsoPay Setup**:
 
-1. Descarga el plugin desde la pestaña **[GitHub Releases](https://github.com/Reti500/pulsopay/releases)**:
+1. **Self-Hosted (Gratis / MIT):** despliegas tu propia instancia aislada de AWS CDK (ver sección siguiente) y conectas tu URL + `WC_SHARED_SECRET` en el Paso 1 del Wizard.
+2. **PulsoPay Cloud (Infraestructura Administrada):** activas tu tienda pagando una suscripción fija vía **CoDi®** dentro del propio Wizard (manteniendo **0% de comisión por venta** y credenciales HMAC aisladas por tienda en `PulsoPayTenants`).
+
+### Instalación en 4 pasos
+1. Descarga el plugin desde **[GitHub Releases](https://github.com/Reti500/pulsopay/releases)**:
    - `pulsopay-wp-X.Y.Z.zip` para cualquier WordPress (vía shortcode).
    - `pulsopay-woocommerce-X.Y.Z.zip` si usas WooCommerce.
-2. En tu WordPress ve a **Plugins → Añadir nuevo → Subir plugin**, instala el `.zip` y actívalo.
-3. Configura tus credenciales en **Ajustes → PulsoPay** (o **WooCommerce → Ajustes → Pagos → PulsoPay**):
-   - **`PEY API Key`**: tu llave de [pey.mx](https://pey.mx) (donde ya tienes registrada tu CLABE receptora).
-   - **`URL del API Gateway (AWS)`**: endpoint base `ApiBaseUrl` generado por tu stack de CDK (sin `/charges` ni `/webhooks/pey`).
-   - **`Secreto Compartido HMAC (WC_SHARED_SECRET)`**: exactamente el mismo secreto configurado en tu stack AWS para firmar peticiones y validar callbacks.
-   - Opcional: activa **Modo Demo** (con `DEMO_SIMULATE_SECRET`) para pruebas sin mover dinero real.
-4. En cualquier página de WordPress agrega:
+2. En WordPress ve a **Plugins → Añadir nuevo → Subir plugin**, instala el `.zip` y actívalo.
+3. En WooCommerce entra a **WooCommerce → PulsoPay Setup**, completa los 3 pasos (Plan Cloud o Self-Hosted → Activación → `PEY API Key` de [pey.mx](https://pey.mx)).
+4. En sitios sin WooCommerce configura **Ajustes → PulsoPay** y agrega en cualquier página:
    ```text
    [pulsopay amount="150" concept="Consulta o Servicio" button_text="Pagar con CoDi®"]
    ```
